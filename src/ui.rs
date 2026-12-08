@@ -48,6 +48,7 @@ pub enum SystemHudKind {
     QuickNoteSaved,
     QuickTimerStarted(String),
     ClipCopied,
+    ClipPasted,
     ClipColor { hex: String, r: u8, g: u8, b: u8 },
     ClipMath { expr: String, result: String },
     ClipTranslate { translated: String },
@@ -164,7 +165,7 @@ pub enum WidgetAction {
     ToggleStartWithWindows,
     SetLanguage(&'static str),
     ToggleMicMute,
-    CopyClipText(String),
+    PasteClipText(String),
     TogglePinClip(String),
     ClearClipRecent,
     ToggleDnd,
@@ -212,6 +213,8 @@ pub enum UiEffect {
     ResetConfig,
     ToggleMicMute,
     CopyClipText(String),
+    PasteClipText(String),
+    PasteIntoFocusedField,
     TriggerScreenshot,
     OpenBluetooth,
     SaveQuickNote(String),
@@ -353,8 +356,12 @@ pub struct UiState {
     pub active_slider: Option<(SliderId, RectF, f32, f32)>,
     pub focused_field: Option<FieldId>,
     pub edit_buffer: String,
+    pub edit_select_all: bool,
     pub scroll_y: f32,
     pub max_scroll: f32,
+    pub clip_scroll_y: f32,
+    pub clip_max_scroll: f32,
+    clip_list_rect: RectF,
     edge_reveal_until: Option<Instant>,
 
     // Live FPS measurement
@@ -371,6 +378,19 @@ pub struct UiState {
     lyrics_stage_rect: Option<RectF>,
     pub capsule_rect: RectF,
     pub dirty: bool,
+}
+
+#[derive(Clone, Copy)]
+struct StudioPalette {
+    is_gh: bool,
+    tab_bar_bg: Rgba,
+    card_bg: Rgba,
+    card_border: Rgba,
+    control_bg: Rgba,
+    control_hover: Rgba,
+    text_primary: Rgba,
+    text_secondary: Rgba,
+    toggle_off: Rgba,
 }
 
 const ACCENT_PALETTE: [&str; 8] = [
@@ -480,8 +500,17 @@ impl UiState {
             active_slider: None,
             focused_field: None,
             edit_buffer: String::new(),
+            edit_select_all: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
+            clip_scroll_y: 0.0,
+            clip_max_scroll: 0.0,
+            clip_list_rect: RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            },
             edge_reveal_until: None,
             live_fps: 0,
             fps_frames: 0,
@@ -701,7 +730,8 @@ impl UiState {
             | SystemHudKind::Brightness(_)
             | SystemHudKind::MicMute(_)
             | SystemHudKind::QuickNoteSaved
-            | SystemHudKind::ClipCopied => 1600,
+            | SystemHudKind::ClipCopied
+            | SystemHudKind::ClipPasted => 1600,
         };
         self.system_hud = Some((
             kind,
@@ -717,8 +747,37 @@ impl UiState {
         self.expanded_panel = ExpandedPanel::Quick;
         self.focused_field = Some(FieldId::QuickCapture);
         self.edit_buffer.clear();
+        self.edit_select_all = false;
         self.collapse_at = None;
         self.dirty = true;
+    }
+
+    fn studio_palette(&self) -> StudioPalette {
+        if self.config.glass_preset == "github-dark-dimmed" {
+            StudioPalette {
+                is_gh: true,
+                tab_bar_bg: Rgba::u8(28, 33, 40, 0.94),
+                card_bg: Rgba::u8(45, 51, 59, 0.94),
+                card_border: Rgba::u8(68, 76, 86, 0.92),
+                control_bg: Rgba::u8(34, 39, 46, 0.95),
+                control_hover: Rgba::u8(55, 62, 71, 0.96),
+                text_primary: Rgba::u8(205, 217, 229, 0.98),
+                text_secondary: Rgba::u8(118, 131, 144, 0.96),
+                toggle_off: Rgba::u8(68, 76, 86, 0.95),
+            }
+        } else {
+            StudioPalette {
+                is_gh: false,
+                tab_bar_bg: Rgba::new(1.0, 1.0, 1.0, 0.08),
+                card_bg: Rgba::new(1.0, 1.0, 1.0, 0.08),
+                card_border: Rgba::new(1.0, 1.0, 1.0, 0.16),
+                control_bg: Rgba::new(1.0, 1.0, 1.0, 0.10),
+                control_hover: Rgba::new(1.0, 1.0, 1.0, 0.18),
+                text_primary: Rgba::new(1.0, 1.0, 1.0, 0.96),
+                text_secondary: Rgba::new(1.0, 1.0, 1.0, 0.65),
+                toggle_off: Rgba::new(1.0, 1.0, 1.0, 0.22),
+            }
+        }
     }
 
     pub fn on_clipboard_preview(&mut self, preview: ClipPreview) {
@@ -1037,7 +1096,7 @@ impl UiState {
             // Keep Studio at crisp 1.0x so controls never shrink or clip
             (536.0, 412.0, 26.0)
         } else if self.show_now_playing() {
-            let w = (444.0 * scale).min(CANVAS_W - 16.0);
+            let w = (456.0 * scale).min(CANVAS_W - 16.0);
             let h = match self.expanded_panel {
                 ExpandedPanel::Focus | ExpandedPanel::Perf => 186.0 * scale,
                 ExpandedPanel::Quick => 204.0 * scale,
@@ -1047,7 +1106,7 @@ impl UiState {
                         164.0 * scale
                     } else {
                         let rows = count.clamp(1, 5) as f32;
-                        (112.0 + rows * 34.0).max(162.0) * scale
+                        (126.0 + rows * 34.0).max(176.0) * scale
                     }
                 }
                 ExpandedPanel::Shelf => {
@@ -1064,7 +1123,7 @@ impl UiState {
                     } else {
                         0.0
                     };
-                    let base_h = 164.0 * scale + lyrics_extra;
+                    let base_h = 194.0 * scale + lyrics_extra;
                     let picker_extra = if self.audio_picker_open {
                         let count = self.audio_devices.len().clamp(1, 5) as f32;
                         34.0 + count * 34.0 + 10.0
@@ -1894,6 +1953,7 @@ impl UiState {
                 WidgetAction::CloseStudio => {
                     self.settings_open = false;
                     self.focused_field = None;
+                    self.edit_select_all = false;
                     effects.push(UiEffect::SetFocusable(false));
                 }
                 WidgetAction::CollapseAll => {
@@ -1901,6 +1961,7 @@ impl UiState {
                     self.expanded = false;
                     self.audio_picker_open = false;
                     self.focused_field = None;
+                    self.edit_select_all = false;
                     self.idle_trim_at = Some(Instant::now() + std::time::Duration::from_millis(1200));
                     effects.push(UiEffect::SetFocusable(false));
                 }
@@ -2064,6 +2125,7 @@ impl UiState {
                 }
                 WidgetAction::SelectExpandedPanel(panel) => {
                     self.audio_picker_open = false;
+                    self.clip_scroll_y = 0.0;
                     self.expanded_panel = panel;
                 }
                 WidgetAction::FocusToggleRun => {
@@ -2162,9 +2224,16 @@ impl UiState {
                 WidgetAction::ToggleMicMute => {
                     effects.push(UiEffect::ToggleMicMute);
                 }
-                WidgetAction::CopyClipText(text) => {
-                    effects.push(UiEffect::CopyClipText(text));
-                    self.on_system_hud(SystemHudKind::ClipCopied);
+                WidgetAction::PasteClipText(text) => {
+                    self.expanded = false;
+                    self.settings_open = false;
+                    self.audio_picker_open = false;
+                    self.focused_field = None;
+                    self.edit_select_all = false;
+                    self.collapse_at = None;
+                    effects.push(UiEffect::SetFocusable(false));
+                    effects.push(UiEffect::PasteClipText(text));
+                    self.on_system_hud(SystemHudKind::ClipPasted);
                 }
                 WidgetAction::TogglePinClip(text) => {
                     self.clipboard_history.toggle_pin(&text);
@@ -2218,6 +2287,7 @@ impl UiState {
                 WidgetAction::FocusField(field) => {
                     self.focused_field = Some(field);
                     self.edit_buffer = self.read_field_text(field);
+                    self.edit_select_all = false;
                     effects.push(UiEffect::SetFocusable(true));
                 }
                 WidgetAction::DragSlider { id, min, max } => {
@@ -2282,6 +2352,15 @@ impl UiState {
                 (self.picker_scroll_y - (delta as f32) * 0.35).clamp(0.0, self.picker_max_scroll);
             self.dirty = true;
         } else if self.show_now_playing() && !self.audio_picker_open {
+            if self.expanded_panel == ExpandedPanel::Clipboard
+                && self.clip_max_scroll > 0.5
+                && self.clip_list_rect.contains(self.mouse_x, self.mouse_y)
+            {
+                self.clip_scroll_y =
+                    (self.clip_scroll_y - (delta as f32) * 0.35).clamp(0.0, self.clip_max_scroll);
+                self.dirty = true;
+                return effects;
+            }
             let over_volume = self.expanded_panel == ExpandedPanel::Media
                 && self.widgets.iter().any(|w| {
                     matches!(
@@ -2327,41 +2406,126 @@ impl UiState {
             return effects;
         };
         if ch == '\r' || ch == '\n' {
+            self.edit_select_all = false;
             self.commit_focused_field(&mut effects);
             effects.push(UiEffect::SetFocusable(false));
             self.dirty = true;
             return effects;
         }
         if ch == '\x1b' {
+            self.edit_select_all = false;
             self.focused_field = None;
             effects.push(UiEffect::SetFocusable(false));
             self.dirty = true;
             return effects;
         }
+        if ch == '\x01' {
+            // Ctrl+A selects the whole active input buffer
+            self.edit_select_all = !self.edit_buffer.is_empty();
+            self.dirty = true;
+            return effects;
+        }
+        if ch == '\x16' {
+            // Ctrl+V pastes clipboard text into the active input field
+            effects.push(UiEffect::PasteIntoFocusedField);
+            return effects;
+        }
         if ch == '\x08' {
-            self.edit_buffer.pop();
+            if self.edit_select_all {
+                self.edit_buffer.clear();
+                self.edit_select_all = false;
+            } else {
+                self.edit_buffer.pop();
+            }
+            self.dirty = true;
+            return effects;
+        }
+        if ch == '\x7f' {
+            // Ctrl+Backspace deletes the last word (or clears all when selected)
+            if self.edit_select_all {
+                self.edit_buffer.clear();
+                self.edit_select_all = false;
+            } else {
+                while self.edit_buffer.ends_with(char::is_whitespace) {
+                    self.edit_buffer.pop();
+                }
+                while self
+                    .edit_buffer
+                    .chars()
+                    .last()
+                    .is_some_and(|c| !c.is_whitespace())
+                {
+                    self.edit_buffer.pop();
+                }
+            }
             self.dirty = true;
             return effects;
         }
         if ch.is_control() {
             return effects;
         }
+        let cur_chars = if self.edit_select_all {
+            0
+        } else {
+            self.edit_buffer.chars().count()
+        };
+        let cur_bytes = if self.edit_select_all {
+            0
+        } else {
+            self.edit_buffer.len()
+        };
         let allowed = match field {
-            FieldId::QuickCapture => !ch.is_control() && self.edit_buffer.chars().count() < 160,
+            FieldId::QuickCapture => !ch.is_control() && cur_chars < 160,
             FieldId::AnimSpeed | FieldId::LyricsTransSpeed => {
-                (ch.is_ascii_digit() || ch == '.') && self.edit_buffer.len() < 6
+                (ch.is_ascii_digit() || ch == '.') && cur_bytes < 6
             }
             FieldId::LyricsOffset | FieldId::LyricsBtOffset => {
-                (ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+')
-                    && self.edit_buffer.len() < 6
+                (ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+') && cur_bytes < 6
             }
-            _ => ch.is_ascii_digit() && self.edit_buffer.len() < 5,
+            _ => ch.is_ascii_digit() && cur_bytes < 5,
         };
         if allowed {
+            if self.edit_select_all {
+                self.edit_buffer.clear();
+                self.edit_select_all = false;
+            }
             self.edit_buffer.push(ch);
             self.dirty = true;
         }
         effects
+    }
+
+    pub fn paste_into_focused_field(&mut self, text: &str) {
+        let Some(field) = self.focused_field else {
+            return;
+        };
+        if self.edit_select_all {
+            self.edit_buffer.clear();
+            self.edit_select_all = false;
+        }
+        let cleaned = text.replace(['\r', '\n'], " ");
+        for ch in cleaned.chars() {
+            let allowed = match field {
+                FieldId::QuickCapture => !ch.is_control() && self.edit_buffer.chars().count() < 160,
+                FieldId::AnimSpeed | FieldId::LyricsTransSpeed => {
+                    (ch.is_ascii_digit() || ch == '.') && self.edit_buffer.len() < 6
+                }
+                FieldId::LyricsOffset | FieldId::LyricsBtOffset => {
+                    (ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+')
+                        && self.edit_buffer.len() < 6
+                }
+                _ => ch.is_ascii_digit() && self.edit_buffer.len() < 5,
+            };
+            if !allowed {
+                if matches!(field, FieldId::QuickCapture) && self.edit_buffer.chars().count() >= 160
+                {
+                    break;
+                }
+                continue;
+            }
+            self.edit_buffer.push(ch);
+        }
+        self.dirty = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2489,6 +2653,7 @@ impl UiState {
     }
 
     fn commit_focused_field(&mut self, effects: &mut Vec<UiEffect>) {
+        self.edit_select_all = false;
         let Some(field) = self.focused_field.take() else {
             return;
         };
@@ -4547,12 +4712,13 @@ impl UiState {
                     crisp,
                 );
             }
-            SystemHudKind::ClipCopied => {
+            SystemHudKind::ClipCopied | SystemHudKind::ClipPasted => {
+                let is_paste = matches!(kind, SystemHudKind::ClipPasted);
                 let col = Rgba::u8(87, 171, 90, 0.98);
                 r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
                 draw_check_icon(r, icon_x, mid_y, col);
                 r.draw_text(
-                    tr.clip_copied,
+                    if is_paste { tr.clip_pasted } else { tr.clip_copied },
                     cx + 38.0,
                     cy,
                     (cw - 52.0).max(80.0),
@@ -4884,41 +5050,126 @@ impl UiState {
     ) {
         let s = self.config.scale.clamp(0.85, 1.25);
         let pad_x = 16.0 * s;
-        let pad_r = pad_x + 10.0 * s; // Extra right gutter for the vertical page-indicator dots
-        let pad_y = 14.0 * s;
+        let pad_r = pad_x;
+        let top_y = cy + 11.0 * s;
+        let top_h = 26.0 * s;
         let art_sz = (60.0 * s).round();
         let art_x = cx + pad_x;
-        let art_y = cy + pad_y;
+        let art_y = cy + 44.0 * s;
         let art_r = 14.0 * s;
         let tr = i18n::tr(Lang::from_code(&self.config.language));
+        let pal = self.studio_palette();
         let neutral_glass = Rgba::new(0.86, 0.90, 0.96, 1.0);
 
-        // Top-right Liquid Glass utility buttons: Lock Position | Audio Output | Studio Gear
+        // Top-right utility buttons (Lock Position | Audio Output | Studio Gear)
+        let btn_sz = 25.0;
+        let btn_y = top_y + (top_h - btn_sz) * 0.5;
         let gear_rect = RectF {
-            x: cx + cw - pad_r - 27.0,
-            y: art_y - 2.0,
-            w: 27.0,
-            h: 27.0,
+            x: cx + cw - pad_r - btn_sz,
+            y: btn_y,
+            w: btn_sz,
+            h: btn_sz,
         };
         let out_rect = RectF {
-            x: gear_rect.x - 32.0,
-            y: art_y - 2.0,
-            w: 27.0,
-            h: 27.0,
+            x: gear_rect.x - (btn_sz + 5.0),
+            y: btn_y,
+            w: btn_sz,
+            h: btn_sz,
         };
         let lock_rect = RectF {
-            x: out_rect.x - 32.0,
-            y: art_y - 2.0,
-            w: 27.0,
-            h: 27.0,
+            x: out_rect.x - (btn_sz + 5.0),
+            y: btn_y,
+            w: btn_sz,
+            h: btn_sz,
         };
+
+        // Top-left 6-tab navigation bar (replaces the old right-edge page dots!)
+        let tab_bar_x = cx + pad_x;
+        let tab_bar_w = (lock_rect.x - 8.0 - tab_bar_x).max(180.0);
+        r.fill_rounded_rect(tab_bar_x, top_y, tab_bar_w, top_h, 13.0 * s, pal.tab_bar_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(tab_bar_x, top_y, tab_bar_w, top_h, 13.0 * s, 1.0, pal.card_border);
+        }
+        let top_tabs = [
+            (ExpandedPanel::Media, tr.tab_panel_media),
+            (ExpandedPanel::Clipboard, tr.tab_panel_clip),
+            (ExpandedPanel::Quick, tr.tab_panel_quick),
+            (ExpandedPanel::Focus, tr.tab_panel_focus),
+            (ExpandedPanel::Shelf, tr.tab_panel_shelf),
+            (ExpandedPanel::Perf, tr.tab_panel_perf),
+        ];
+        let tab_pad = 3.0;
+        let tab_w = (tab_bar_w - tab_pad * 2.0) / (top_tabs.len() as f32);
+        for (i, (panel, lbl)) in top_tabs.iter().enumerate() {
+            let tr_rect = RectF {
+                x: tab_bar_x + tab_pad + i as f32 * tab_w,
+                y: top_y + tab_pad,
+                w: (tab_w - 1.5).max(20.0),
+                h: (top_h - tab_pad * 2.0).max(14.0),
+            };
+            let active = self.expanded_panel == *panel;
+            let hov = tr_rect.contains(self.mouse_x, self.mouse_y);
+            if active || hov {
+                let bg = if active {
+                    if pal.is_gh {
+                        accent.with_alpha(0.20)
+                    } else {
+                        Rgba::new(1.0, 1.0, 1.0, 0.22)
+                    }
+                } else {
+                    pal.control_hover
+                };
+                r.fill_rounded_rect(
+                    tr_rect.x,
+                    tr_rect.y,
+                    tr_rect.w,
+                    tr_rect.h,
+                    (tr_rect.h * 0.5).max(8.0),
+                    bg,
+                );
+            }
+            if active {
+                r.draw_rounded_rect(
+                    tr_rect.x,
+                    tr_rect.y,
+                    tr_rect.w,
+                    tr_rect.h,
+                    (tr_rect.h * 0.5).max(8.0),
+                    1.0,
+                    accent.with_alpha(0.65),
+                );
+            }
+            r.draw_text(
+                lbl,
+                tr_rect.x,
+                tr_rect.y,
+                tr_rect.w,
+                tr_rect.h,
+                family,
+                10.4 * fscale,
+                if active { 700 } else { 600 },
+                if active {
+                    accent
+                } else if hov {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                },
+                TextAlign::Center,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: tr_rect,
+                action: WidgetAction::SelectExpandedPanel(*panel),
+            });
+        }
 
         let lock_active = self.config.lock_position;
         let lock_hov = lock_rect.contains(self.mouse_x, self.mouse_y);
         r.draw_glass_circle_btn(
-            lock_rect.x + 13.5,
-            lock_rect.y + 13.5,
-            13.5,
+            lock_rect.x + btn_sz * 0.5,
+            lock_rect.y + btn_sz * 0.5,
+            btn_sz * 0.5,
             lock_hov,
             lock_active,
             false,
@@ -4926,13 +5177,13 @@ impl UiState {
         );
         draw_lock_icon(
             r,
-            lock_rect.x + 13.5,
-            lock_rect.y + 13.5,
+            lock_rect.x + btn_sz * 0.5,
+            lock_rect.y + btn_sz * 0.5,
             lock_active,
             if lock_active {
                 accent
             } else {
-                Rgba::new(1.0, 1.0, 1.0, 0.94)
+                pal.text_primary
             },
         );
         self.widgets.push(HitItem {
@@ -4948,9 +5199,9 @@ impl UiState {
             .map(|d| d.is_headphone)
             .unwrap_or(false);
         r.draw_glass_circle_btn(
-            out_rect.x + 13.5,
-            out_rect.y + 13.5,
-            13.5,
+            out_rect.x + btn_sz * 0.5,
+            out_rect.y + btn_sz * 0.5,
+            btn_sz * 0.5,
             out_hov,
             self.audio_picker_open,
             false,
@@ -4959,12 +5210,22 @@ impl UiState {
         let out_icon_col = if self.audio_picker_open {
             accent
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.94)
+            pal.text_primary
         };
         if active_is_hp {
-            draw_headphone_icon(r, out_rect.x + 13.5, out_rect.y + 13.5, out_icon_col);
+            draw_headphone_icon(
+                r,
+                out_rect.x + btn_sz * 0.5,
+                out_rect.y + btn_sz * 0.5,
+                out_icon_col,
+            );
         } else {
-            draw_speaker_output_icon(r, out_rect.x + 13.5, out_rect.y + 13.5, out_icon_col);
+            draw_speaker_output_icon(
+                r,
+                out_rect.x + btn_sz * 0.5,
+                out_rect.y + btn_sz * 0.5,
+                out_icon_col,
+            );
         }
         self.widgets.push(HitItem {
             rect: out_rect,
@@ -4973,9 +5234,9 @@ impl UiState {
 
         let gear_hov = gear_rect.contains(self.mouse_x, self.mouse_y);
         r.draw_glass_circle_btn(
-            gear_rect.x + 13.5,
-            gear_rect.y + 13.5,
-            13.5,
+            gear_rect.x + btn_sz * 0.5,
+            gear_rect.y + btn_sz * 0.5,
+            btn_sz * 0.5,
             gear_hov,
             false,
             false,
@@ -4983,110 +5244,20 @@ impl UiState {
         );
         draw_gear_icon(
             r,
-            gear_rect.x + 13.5,
-            gear_rect.y + 13.5,
-            Rgba::new(1.0, 1.0, 1.0, 0.94),
+            gear_rect.x + btn_sz * 0.5,
+            gear_rect.y + btn_sz * 0.5,
+            pal.text_primary,
         );
         self.widgets.push(HitItem {
             rect: gear_rect,
             action: WidgetAction::OpenStudio,
         });
 
-        // Vertical 6-dot page rail on the right edge (matches vertical scroll wheel direction!)
-        let draw_page_dots = |r: &mut NativeRenderer,
-                              widgets: &mut Vec<HitItem>,
-                              active_panel: ExpandedPanel| {
-            let dot_x = cx + cw - 9.5 * s;
-            let panels = [
-                ExpandedPanel::Media,
-                ExpandedPanel::Clipboard,
-                ExpandedPanel::Quick,
-                ExpandedPanel::Focus,
-                ExpandedPanel::Shelf,
-                ExpandedPanel::Perf,
-            ];
-            let spacing = 11.5;
-            let total_h = (panels.len() as f32 - 1.0) * spacing;
-            let start_y = cy + (ch - total_h) * 0.5;
-            for (i, panel) in panels.iter().enumerate() {
-                let dy = start_y + i as f32 * spacing;
-                let is_cur = *panel == active_panel;
-                if is_cur {
-                    r.fill_rounded_rect(dot_x - 1.9, dy - 5.0, 3.8, 10.0, 1.9, accent);
-                } else {
-                    r.fill_circle(dot_x, dy, 2.1, Rgba::new(1.0, 1.0, 1.0, 0.34));
-                }
-                widgets.push(HitItem {
-                    rect: RectF {
-                        x: dot_x - 6.5,
-                        y: dy - 5.5,
-                        w: 13.0,
-                        h: 11.0,
-                    },
-                    action: WidgetAction::SelectExpandedPanel(*panel),
-                });
-            }
-        };
-
         if self.expanded_panel == ExpandedPanel::Clipboard {
-            let hdr_txt = tr.panel_clipboard.to_uppercase();
-            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
-                .clamp(74.0, 190.0);
-            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
-            r.draw_text(
-                &hdr_txt,
-                art_x,
-                art_y + 2.0,
-                hdr_w,
-                20.0,
-                family,
-                10.0 * fscale,
-                700,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
-            if !self.clipboard_history.recent.is_empty() {
-                let clr_rect = RectF {
-                    x: art_x + hdr_w + 8.0,
-                    y: art_y + 2.0,
-                    w: 52.0,
-                    h: 20.0,
-                };
-                let clr_hov = clr_rect.contains(self.mouse_x, self.mouse_y);
-                r.draw_glass_pill_btn(
-                    clr_rect.x,
-                    clr_rect.y,
-                    clr_rect.w,
-                    clr_rect.h,
-                    10.0,
-                    clr_hov,
-                    false,
-                    accent,
-                );
-                r.draw_text(
-                    tr.clip_clear,
-                    clr_rect.x,
-                    clr_rect.y,
-                    clr_rect.w,
-                    clr_rect.h,
-                    family,
-                    10.0 * fscale,
-                    600,
-                    Rgba::u8(205, 217, 229, 0.90),
-                    TextAlign::Center,
-                    crisp,
-                );
-                self.widgets.push(HitItem {
-                    rect: clr_rect,
-                    action: WidgetAction::ClearClipRecent,
-                });
-            }
-
             let panel_x = cx + pad_x;
-            let panel_y = cy + 48.0 * s;
+            let panel_y = cy + 44.0 * s;
             let panel_w = (cw - pad_x - pad_r).max(120.0);
-            let panel_h = (ch - 62.0 * s).max(96.0);
+            let panel_h = (ch - 56.0 * s).max(96.0);
             r.draw_liquid_glass_panel(
                 panel_x,
                 panel_y,
@@ -5099,6 +5270,14 @@ impl UiState {
 
             let items = self.clipboard_history.all_items();
             if items.is_empty() {
+                self.clip_max_scroll = 0.0;
+                self.clip_scroll_y = 0.0;
+                self.clip_list_rect = RectF {
+                    x: panel_x,
+                    y: panel_y,
+                    w: panel_w,
+                    h: panel_h,
+                };
                 r.draw_text(
                     tr.clip_empty,
                     panel_x + 16.0,
@@ -5108,131 +5287,248 @@ impl UiState {
                     family,
                     12.0 * fscale,
                     base_w,
-                    Rgba::u8(118, 131, 144, 0.95),
+                    pal.text_secondary,
                     TextAlign::Center,
                     crisp,
                 );
             } else {
-                let mut ry = panel_y + 10.0;
-                let row_h = 28.0;
-                for (text, is_pinned) in items.into_iter().take(5) {
-                    let row_rect = RectF {
-                        x: panel_x + 10.0,
-                        y: ry,
-                        w: panel_w - 20.0,
-                        h: row_h,
+                // Mini header inside Clipboard panel (item count + Clear button)
+                let count_txt = match Lang::from_code(&self.config.language) {
+                    Lang::Vi => format!("{} ({})", tr.panel_clipboard, items.len()),
+                    Lang::En => format!("{} ({})", tr.panel_clipboard, items.len()),
+                };
+                r.draw_text(
+                    &count_txt,
+                    panel_x + 12.0,
+                    panel_y + 7.0,
+                    panel_w - 86.0,
+                    18.0,
+                    family,
+                    10.2 * fscale,
+                    700,
+                    pal.text_secondary,
+                    TextAlign::Left,
+                    crisp,
+                );
+                if !self.clipboard_history.recent.is_empty() {
+                    let clr_rect = RectF {
+                        x: panel_x + panel_w - 60.0,
+                        y: panel_y + 6.0,
+                        w: 50.0,
+                        h: 20.0,
                     };
-                    let pin_w = 54.0;
-                    let copy_rect = RectF {
-                        x: row_rect.x,
-                        y: row_rect.y,
-                        w: (row_rect.w - pin_w - 6.0).max(40.0),
-                        h: row_h,
-                    };
-                    let pin_rect = RectF {
-                        x: row_rect.x + row_rect.w - pin_w,
-                        y: row_rect.y + 3.0,
-                        w: pin_w,
-                        h: row_h - 6.0,
-                    };
-                    let copy_hov = copy_rect.contains(self.mouse_x, self.mouse_y);
-                    r.fill_rounded_rect(
-                        row_rect.x,
-                        row_rect.y,
-                        row_rect.w,
-                        row_rect.h,
-                        9.0,
-                        if is_pinned {
-                            accent.with_alpha(if copy_hov { 0.22 } else { 0.14 })
-                        } else {
-                            Rgba::new(1.0, 1.0, 1.0, if copy_hov { 0.14 } else { 0.07 })
-                        },
-                    );
-                    let single_line: String = text
-                        .replace(['\r', '\n'], " ")
-                        .chars()
-                        .take(56)
-                        .collect();
-                    r.draw_text(
-                        &single_line,
-                        copy_rect.x + 10.0,
-                        copy_rect.y,
-                        (copy_rect.w - 14.0).max(20.0),
-                        row_h,
-                        family,
-                        11.5 * fscale,
-                        if is_pinned { 600 } else { base_w },
-                        Rgba::u8(205, 217, 229, 0.96),
-                        TextAlign::Left,
-                        crisp,
-                    );
-                    self.widgets.push(HitItem {
-                        rect: copy_rect,
-                        action: WidgetAction::CopyClipText(text.clone()),
-                    });
-
-                    let pin_hov = pin_rect.contains(self.mouse_x, self.mouse_y);
+                    let clr_hov = clr_rect.contains(self.mouse_x, self.mouse_y);
                     r.draw_glass_pill_btn(
-                        pin_rect.x,
-                        pin_rect.y,
-                        pin_rect.w,
-                        pin_rect.h,
-                        9.0,
-                        pin_hov,
-                        is_pinned,
+                        clr_rect.x,
+                        clr_rect.y,
+                        clr_rect.w,
+                        clr_rect.h,
+                        10.0,
+                        clr_hov,
+                        false,
                         accent,
                     );
                     r.draw_text(
-                        if is_pinned { tr.clip_unpin } else { tr.clip_pin },
-                        pin_rect.x,
-                        pin_rect.y,
-                        pin_rect.w,
-                        pin_rect.h,
+                        tr.clip_clear,
+                        clr_rect.x,
+                        clr_rect.y,
+                        clr_rect.w,
+                        clr_rect.h,
                         family,
                         10.0 * fscale,
                         600,
-                        if is_pinned {
-                            accent
-                        } else {
-                            Rgba::u8(173, 186, 199, 0.90)
-                        },
+                        pal.text_primary,
                         TextAlign::Center,
                         crisp,
                     );
                     self.widgets.push(HitItem {
-                        rect: pin_rect,
-                        action: WidgetAction::TogglePinClip(text),
+                        rect: clr_rect,
+                        action: WidgetAction::ClearClipRecent,
                     });
-                    ry += row_h + 6.0;
                 }
+
+                let list_x = panel_x + 8.0;
+                let list_y = panel_y + 30.0;
+                let list_w = (panel_w - 16.0).max(80.0);
+                let list_h = (panel_y + panel_h - list_y - 8.0).max(32.0);
+                self.clip_list_rect = RectF {
+                    x: list_x,
+                    y: list_y,
+                    w: list_w,
+                    h: list_h,
+                };
+                let row_h = 28.0;
+                let row_gap = 6.0;
+                let total_h = (items.len() as f32) * (row_h + row_gap) - row_gap;
+                self.clip_max_scroll = (total_h - list_h).max(0.0);
+                self.clip_scroll_y = self.clip_scroll_y.clamp(0.0, self.clip_max_scroll);
+
+                r.push_rect_clip(list_x, list_y, list_w, list_h);
+                let row_right_pad = if self.clip_max_scroll > 0.5 { 8.0 } else { 0.0 };
+                let mut ry = list_y - self.clip_scroll_y;
+                for (text, is_pinned) in items {
+                    if ry + row_h > list_y && ry < list_y + list_h {
+                        let row_rect = RectF {
+                            x: list_x + 2.0,
+                            y: ry,
+                            w: (list_w - 4.0 - row_right_pad).max(60.0),
+                            h: row_h,
+                        };
+                        let pin_w = 54.0;
+                        let copy_rect = RectF {
+                            x: row_rect.x,
+                            y: row_rect.y,
+                            w: (row_rect.w - pin_w - 6.0).max(40.0),
+                            h: row_h,
+                        };
+                        let pin_rect = RectF {
+                            x: row_rect.x + row_rect.w - pin_w,
+                            y: row_rect.y + 3.0,
+                            w: pin_w,
+                            h: row_h - 6.0,
+                        };
+                        let copy_hov = copy_rect.contains(self.mouse_x, self.mouse_y)
+                            && self.clip_list_rect.contains(self.mouse_x, self.mouse_y);
+                        r.fill_rounded_rect(
+                            row_rect.x,
+                            row_rect.y,
+                            row_rect.w,
+                            row_rect.h,
+                            9.0,
+                            if is_pinned {
+                                accent.with_alpha(if copy_hov { 0.22 } else { 0.14 })
+                            } else if pal.is_gh {
+                                if copy_hov {
+                                    pal.control_hover
+                                } else {
+                                    pal.control_bg
+                                }
+                            } else {
+                                Rgba::new(1.0, 1.0, 1.0, if copy_hov { 0.14 } else { 0.07 })
+                            },
+                        );
+                        if pal.is_gh {
+                            r.draw_rounded_rect(
+                                row_rect.x,
+                                row_rect.y,
+                                row_rect.w,
+                                row_rect.h,
+                                9.0,
+                                1.0,
+                                if is_pinned {
+                                    accent.with_alpha(0.42)
+                                } else {
+                                    pal.card_border
+                                },
+                            );
+                        }
+                        let single_line: String = text
+                            .replace(['\r', '\n'], " ")
+                            .chars()
+                            .take(56)
+                            .collect();
+                        r.draw_text(
+                            &single_line,
+                            copy_rect.x + 10.0,
+                            copy_rect.y,
+                            (copy_rect.w - 14.0).max(20.0),
+                            row_h,
+                            family,
+                            11.5 * fscale,
+                            if is_pinned { 600 } else { base_w },
+                            pal.text_primary,
+                            TextAlign::Left,
+                            crisp,
+                        );
+                        let vis_top = copy_rect.y.max(list_y);
+                        let vis_bot = (copy_rect.y + copy_rect.h).min(list_y + list_h);
+                        if vis_bot > vis_top + 1.0 {
+                            self.widgets.push(HitItem {
+                                rect: RectF {
+                                    x: copy_rect.x,
+                                    y: vis_top,
+                                    w: copy_rect.w,
+                                    h: vis_bot - vis_top,
+                                },
+                                action: WidgetAction::PasteClipText(text.clone()),
+                            });
+                        }
+
+                        let pin_hov = pin_rect.contains(self.mouse_x, self.mouse_y)
+                            && self.clip_list_rect.contains(self.mouse_x, self.mouse_y);
+                        r.draw_glass_pill_btn(
+                            pin_rect.x,
+                            pin_rect.y,
+                            pin_rect.w,
+                            pin_rect.h,
+                            9.0,
+                            pin_hov,
+                            is_pinned,
+                            accent,
+                        );
+                        r.draw_text(
+                            if is_pinned { tr.clip_unpin } else { tr.clip_pin },
+                            pin_rect.x,
+                            pin_rect.y,
+                            pin_rect.w,
+                            pin_rect.h,
+                            family,
+                            10.0 * fscale,
+                            600,
+                            if is_pinned {
+                                accent
+                            } else {
+                                pal.text_secondary
+                            },
+                            TextAlign::Center,
+                            crisp,
+                        );
+                        let pin_top = pin_rect.y.max(list_y);
+                        let pin_bot = (pin_rect.y + pin_rect.h).min(list_y + list_h);
+                        if pin_bot > pin_top + 1.0 {
+                            self.widgets.push(HitItem {
+                                rect: RectF {
+                                    x: pin_rect.x,
+                                    y: pin_top,
+                                    w: pin_rect.w,
+                                    h: pin_bot - pin_top,
+                                },
+                                action: WidgetAction::TogglePinClip(text),
+                            });
+                        }
+                    }
+                    ry += row_h + row_gap;
+                }
+                if self.clip_max_scroll > 0.5 && total_h > 1.0 {
+                    let sb_h = (list_h * (list_h / total_h)).clamp(18.0, list_h);
+                    let sb_y = list_y + (self.clip_scroll_y / self.clip_max_scroll) * (list_h - sb_h);
+                    r.fill_rounded_rect(
+                        list_x + list_w - 4.0,
+                        list_y,
+                        3.0,
+                        list_h,
+                        1.5,
+                        pal.card_border.with_alpha(0.45),
+                    );
+                    r.fill_rounded_rect(
+                        list_x + list_w - 4.0,
+                        sb_y,
+                        3.0,
+                        sb_h,
+                        1.5,
+                        accent.with_alpha(0.78),
+                    );
+                }
+                r.pop_rect_clip();
             }
-            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Clipboard);
             return;
         }
 
         if self.expanded_panel == ExpandedPanel::Quick {
-            let hdr_txt = tr.panel_quick.to_uppercase();
-            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
-                .clamp(78.0, 190.0);
-            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
-            r.draw_text(
-                &hdr_txt,
-                art_x,
-                art_y + 2.0,
-                hdr_w,
-                20.0,
-                family,
-                10.0 * fscale,
-                700,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
-
             let panel_x = cx + pad_x;
-            let panel_y = cy + 48.0 * s;
+            let panel_y = cy + 44.0 * s;
             let panel_w = (cw - pad_x - pad_r).max(120.0);
-            let panel_h = (ch - 62.0 * s).max(110.0);
+            let panel_h = (ch - 56.0 * s).max(110.0);
             r.draw_liquid_glass_panel(
                 panel_x,
                 panel_y,
@@ -5281,7 +5577,7 @@ impl UiState {
                             accent
                         }
                     } else {
-                        Rgba::u8(205, 217, 229, 0.94)
+                        pal.text_primary
                     },
                     TextAlign::Center,
                     crisp,
@@ -5303,7 +5599,7 @@ impl UiState {
                 family,
                 11.0 * fscale,
                 600,
-                Rgba::u8(173, 186, 199, 0.90),
+                pal.text_secondary,
                 TextAlign::Left,
                 crisp,
             );
@@ -5324,8 +5620,18 @@ impl UiState {
                 inp_rect.w,
                 inp_rect.h,
                 10.0,
-                Rgba::u8(28, 33, 40, 0.92),
+                pal.control_bg,
             );
+            if is_editing && self.edit_select_all && !self.edit_buffer.is_empty() {
+                r.fill_rounded_rect(
+                    inp_rect.x + 2.0,
+                    inp_rect.y + 2.0,
+                    inp_rect.w - 4.0,
+                    inp_rect.h - 4.0,
+                    8.0,
+                    accent.with_alpha(0.28),
+                );
+            }
             r.draw_rounded_rect(
                 inp_rect.x,
                 inp_rect.y,
@@ -5336,20 +5642,20 @@ impl UiState {
                 if is_editing {
                     accent
                 } else {
-                    Rgba::u8(68, 76, 86, 0.90)
+                    pal.card_border
                 },
             );
             let show_txt = if self.edit_buffer.is_empty() && !is_editing {
                 tr.quick_capture_placeholder.to_string()
-            } else if is_editing {
+            } else if is_editing && !self.edit_select_all {
                 format!("{}|", self.edit_buffer)
             } else {
                 self.edit_buffer.clone()
             };
             let txt_col = if self.edit_buffer.is_empty() && !is_editing {
-                Rgba::u8(118, 131, 144, 0.90)
+                pal.text_secondary
             } else {
-                Rgba::u8(205, 217, 229, 0.98)
+                pal.text_primary
             };
             r.draw_text(
                 &show_txt,
@@ -5430,7 +5736,7 @@ impl UiState {
                 family,
                 10.5 * fscale,
                 600,
-                Rgba::u8(205, 217, 229, 0.92),
+                pal.text_primary,
                 TextAlign::Center,
                 crisp,
             );
@@ -5439,35 +5745,15 @@ impl UiState {
                 action: WidgetAction::OpenNotesFile,
             });
 
-            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Quick);
             return;
         }
 
-        // Alternate expanded pages (scrolled vertically via mouse wheel): Clipboard, Quick, Focus, Shelf, Perf!
-        // Drawn cleanly WITHOUT album art underneath and with neutral Liquid Glass surfaces!
+        // Alternate expanded pages: Focus, Shelf, Perf
         if self.expanded_panel == ExpandedPanel::Focus {
-            let hdr_txt = tr.focus_title.to_uppercase();
-            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
-                .clamp(68.0, 180.0);
-            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
-            r.draw_text(
-                &hdr_txt,
-                art_x,
-                art_y + 2.0,
-                hdr_w,
-                20.0,
-                family,
-                10.0 * fscale,
-                700,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
-
             let panel_x = cx + pad_x;
-            let panel_y = cy + 48.0 * s;
+            let panel_y = cy + 44.0 * s;
             let panel_w = (cw - pad_x - pad_r).max(120.0);
-            let panel_h = (ch - 62.0 * s).max(96.0);
+            let panel_h = (ch - 56.0 * s).max(96.0);
             r.draw_liquid_glass_panel(
                 panel_x,
                 panel_y,
@@ -5505,7 +5791,7 @@ impl UiState {
                     if active {
                         accent
                     } else {
-                        Rgba::new(1.0, 1.0, 1.0, 0.90)
+                        pal.text_primary
                     },
                     TextAlign::Center,
                     crisp,
@@ -5535,13 +5821,13 @@ impl UiState {
                 if self.focus_running {
                     accent
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.98)
+                    pal.text_primary
                 },
                 TextAlign::Left,
                 crisp,
             );
 
-            // Start/Pause + Reset Liquid Glass action buttons on right
+            // Start/Pause + Reset action buttons on right
             let btn_w = 88.0;
             let btn_h = 30.0;
             let run_rect = RectF {
@@ -5574,7 +5860,7 @@ impl UiState {
                 family,
                 12.0 * fscale,
                 700,
-                Rgba::new(1.0, 1.0, 1.0, 0.98),
+                pal.text_primary,
                 TextAlign::Center,
                 crisp,
             );
@@ -5609,7 +5895,7 @@ impl UiState {
                 family,
                 12.0 * fscale,
                 600,
-                Rgba::new(1.0, 1.0, 1.0, 0.88),
+                pal.text_primary,
                 TextAlign::Center,
                 crisp,
             );
@@ -5617,33 +5903,56 @@ impl UiState {
                 rect: reset_rect,
                 action: WidgetAction::FocusReset,
             });
-            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Focus);
             return;
         }
 
         if self.expanded_panel == ExpandedPanel::Shelf {
-            let hdr_txt = tr.shelf_title.to_uppercase();
-            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
-                .clamp(68.0, 180.0);
-            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
-            r.draw_text(
-                &hdr_txt,
-                art_x,
-                art_y + 2.0,
-                hdr_w,
-                20.0,
-                family,
-                10.0 * fscale,
-                700,
-                accent,
-                TextAlign::Center,
-                crisp,
+            let panel_x = cx + pad_x;
+            let panel_y = cy + 44.0 * s;
+            let panel_w = (cw - pad_x - pad_r).max(120.0);
+            let panel_h = (ch - 56.0 * s).max(96.0);
+            r.draw_liquid_glass_panel(
+                panel_x,
+                panel_y,
+                panel_w,
+                panel_h,
+                16.0 * s,
+                neutral_glass,
+                self.config.specular_intensity,
             );
-            if !self.config.pinned_files.is_empty() {
+
+            if self.config.pinned_files.is_empty() {
+                r.draw_text(
+                    tr.shelf_empty,
+                    panel_x + 16.0,
+                    panel_y + 8.0,
+                    panel_w - 32.0,
+                    panel_h - 16.0,
+                    family,
+                    12.0 * fscale,
+                    base_w,
+                    pal.text_secondary,
+                    TextAlign::Center,
+                    crisp,
+                );
+            } else {
+                r.draw_text(
+                    &format!("{} ({})", tr.shelf_title, self.config.pinned_files.len()),
+                    panel_x + 12.0,
+                    panel_y + 7.0,
+                    panel_w - 92.0,
+                    18.0,
+                    family,
+                    10.2 * fscale,
+                    700,
+                    pal.text_secondary,
+                    TextAlign::Left,
+                    crisp,
+                );
                 let clr_rect = RectF {
-                    x: art_x + hdr_w + 8.0,
-                    y: art_y + 2.0,
-                    w: 52.0,
+                    x: panel_x + panel_w - 64.0,
+                    y: panel_y + 6.0,
+                    w: 54.0,
                     h: 20.0,
                 };
                 let clr_hov = clr_rect.contains(self.mouse_x, self.mouse_y);
@@ -5666,7 +5975,7 @@ impl UiState {
                     family,
                     10.0 * fscale,
                     600,
-                    Rgba::new(1.0, 1.0, 1.0, 0.88),
+                    pal.text_primary,
                     TextAlign::Center,
                     crisp,
                 );
@@ -5674,40 +5983,10 @@ impl UiState {
                     rect: clr_rect,
                     action: WidgetAction::ShelfClearAll,
                 });
-            }
 
-            let panel_x = cx + pad_x;
-            let panel_y = cy + 48.0 * s;
-            let panel_w = (cw - pad_x - pad_r).max(120.0);
-            let panel_h = (ch - 62.0 * s).max(96.0);
-            r.draw_liquid_glass_panel(
-                panel_x,
-                panel_y,
-                panel_w,
-                panel_h,
-                16.0 * s,
-                neutral_glass,
-                self.config.specular_intensity,
-            );
-
-            if self.config.pinned_files.is_empty() {
-                r.draw_text(
-                    tr.shelf_empty,
-                    panel_x + 16.0,
-                    panel_y + 8.0,
-                    panel_w - 32.0,
-                    panel_h - 16.0,
-                    family,
-                    12.0 * fscale,
-                    base_w,
-                    Rgba::new(1.0, 1.0, 1.0, 0.66),
-                    TextAlign::Center,
-                    crisp,
-                );
-            } else {
-                let mut ry = panel_y + 10.0;
-                let row_h = 28.0;
-                for (idx, path) in self.config.pinned_files.iter().take(5).enumerate() {
+                let mut ry = panel_y + 30.0;
+                let row_h = 26.0;
+                for (idx, path) in self.config.pinned_files.iter().take(4).enumerate() {
                     let row_rect = RectF {
                         x: panel_x + 10.0,
                         y: ry,
@@ -5726,13 +6005,13 @@ impl UiState {
                     };
                     let drag_rect = RectF {
                         x: row_rect.x + row_rect.w - 54.0,
-                        y: row_rect.y + 2.0,
+                        y: row_rect.y + 1.0,
                         w: 24.0,
                         h: 24.0,
                     };
                     let rm_rect = RectF {
                         x: row_rect.x + row_rect.w - 26.0,
-                        y: row_rect.y + 2.0,
+                        y: row_rect.y + 1.0,
                         w: 24.0,
                         h: 24.0,
                     };
@@ -5743,8 +6022,27 @@ impl UiState {
                         row_rect.w,
                         row_rect.h,
                         9.0,
-                        Rgba::new(1.0, 1.0, 1.0, if open_hov { 0.14 } else { 0.07 }),
+                        if pal.is_gh {
+                            if open_hov {
+                                pal.control_hover
+                            } else {
+                                pal.control_bg
+                            }
+                        } else {
+                            Rgba::new(1.0, 1.0, 1.0, if open_hov { 0.14 } else { 0.07 })
+                        },
                     );
+                    if pal.is_gh {
+                        r.draw_rounded_rect(
+                            row_rect.x,
+                            row_rect.y,
+                            row_rect.w,
+                            row_rect.h,
+                            9.0,
+                            1.0,
+                            pal.card_border,
+                        );
+                    }
                     draw_folder_icon(r, row_rect.x + 14.0, row_rect.y + row_h * 0.5, accent);
                     r.draw_text(
                         name,
@@ -5755,7 +6053,7 @@ impl UiState {
                         family,
                         11.5 * fscale,
                         600,
-                        Rgba::new(1.0, 1.0, 1.0, 0.94),
+                        pal.text_primary,
                         TextAlign::Left,
                         crisp,
                     );
@@ -5778,7 +6076,7 @@ impl UiState {
                         r,
                         drag_rect.x + 12.0,
                         drag_rect.y + 12.0,
-                        Rgba::new(1.0, 1.0, 1.0, 0.85),
+                        pal.text_primary,
                     );
                     self.widgets.push(HitItem {
                         rect: drag_rect,
@@ -5799,7 +6097,7 @@ impl UiState {
                         r,
                         rm_rect.x + 12.0,
                         rm_rect.y + 12.0,
-                        Rgba::new(1.0, 1.0, 1.0, 0.78),
+                        pal.text_secondary,
                     );
                     self.widgets.push(HitItem {
                         rect: rm_rect,
@@ -5808,33 +6106,14 @@ impl UiState {
                     ry += row_h + 6.0;
                 }
             }
-            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Shelf);
             return;
         }
 
         if self.expanded_panel == ExpandedPanel::Perf {
-            let hdr_txt = tr.perf_title.to_uppercase();
-            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
-                .clamp(80.0, 200.0);
-            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
-            r.draw_text(
-                &hdr_txt,
-                art_x,
-                art_y + 2.0,
-                hdr_w,
-                20.0,
-                family,
-                10.0 * fscale,
-                700,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
-
             let panel_x = cx + pad_x;
-            let panel_y = cy + 48.0 * s;
+            let panel_y = cy + 44.0 * s;
             let panel_w = (cw - pad_x - pad_r).max(120.0);
-            let panel_h = (ch - 62.0 * s).max(96.0);
+            let panel_h = (ch - 56.0 * s).max(96.0);
             r.draw_liquid_glass_panel(
                 panel_x,
                 panel_y,
@@ -5860,7 +6139,7 @@ impl UiState {
                 family,
                 11.0 * fscale,
                 700,
-                Rgba::new(1.0, 1.0, 1.0, 0.72),
+                pal.text_secondary,
                 TextAlign::Left,
                 crisp,
             );
@@ -5877,12 +6156,12 @@ impl UiState {
                 if cpu >= 85 {
                     Rgba::u8(248, 113, 113, 0.98)
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.96)
+                    pal.text_primary
                 },
                 TextAlign::Right,
                 crisp,
             );
-            r.fill_rounded_rect(bar_x, cpu_y + 19.0, bar_w, 5.5, 2.75, Rgba::new(1.0, 1.0, 1.0, 0.16));
+            r.fill_rounded_rect(bar_x, cpu_y + 19.0, bar_w, 5.5, 2.75, pal.toggle_off);
             let cpu_fill = (bar_w * (cpu as f32 / 100.0)).max(if cpu > 0 { 4.0 } else { 0.0 });
             if cpu_fill > 0.5 {
                 r.fill_rounded_rect(
@@ -5911,7 +6190,7 @@ impl UiState {
                 family,
                 11.0 * fscale,
                 700,
-                Rgba::new(1.0, 1.0, 1.0, 0.72),
+                pal.text_secondary,
                 TextAlign::Left,
                 crisp,
             );
@@ -5933,12 +6212,12 @@ impl UiState {
                 if ram >= 88 {
                     Rgba::u8(248, 113, 113, 0.98)
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.96)
+                    pal.text_primary
                 },
                 TextAlign::Right,
                 crisp,
             );
-            r.fill_rounded_rect(bar_x, ram_y + 19.0, bar_w, 5.5, 2.75, Rgba::new(1.0, 1.0, 1.0, 0.16));
+            r.fill_rounded_rect(bar_x, ram_y + 19.0, bar_w, 5.5, 2.75, pal.toggle_off);
             let ram_fill = (bar_w * (ram as f32 / 100.0)).max(if ram > 0 { 4.0 } else { 0.0 });
             if ram_fill > 0.5 {
                 r.fill_rounded_rect(
@@ -5955,7 +6234,7 @@ impl UiState {
                 );
             }
 
-            // Row 3: App footprint & display Hz / battery (auto-trimmed when idle!)
+            // Row 3: App footprint & display Hz / battery
             let foot_y = panel_y + panel_h - 32.0;
             let foot_txt = if self.stats.has_battery {
                 format!(
@@ -5982,12 +6261,11 @@ impl UiState {
                 family,
                 11.0 * fscale,
                 600,
-                Rgba::new(1.0, 1.0, 1.0, 0.72),
+                pal.text_secondary,
                 TextAlign::Left,
                 crisp,
             );
 
-            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Perf);
             return;
         }
 
@@ -6243,7 +6521,7 @@ impl UiState {
         let lyrics_extra_h = if show_lyr { 92.0 * s } else { 0.0 };
         if show_lyr {
             let stage_x = cx + pad_x;
-            let stage_y = cy + 82.0 * s;
+            let stage_y = cy + 112.0 * s;
             let stage_w = (cw - pad_x - pad_r).max(80.0);
             let stage_h = 84.0 * s;
             let panel_tint = self.art.as_ref().map(|a| a.tint).unwrap_or(accent);
@@ -6576,9 +6854,9 @@ impl UiState {
         }
 
         let media_base_h =
-            ((164.0 + if show_lyr { 92.0 } else { 0.0 }) * self.config.scale.clamp(0.85, 1.25))
+            ((194.0 + if show_lyr { 92.0 } else { 0.0 }) * self.config.scale.clamp(0.85, 1.25))
                 .min(ch);
-        let seek_y = cy + 86.0 * s + lyrics_extra_h;
+        let seek_y = cy + 116.0 * s + lyrics_extra_h;
         let eff_dur = if self.media.duration_secs > 0.0 {
             self.media.duration_secs
         } else if self.has_expanded_lyrics() {
@@ -6651,7 +6929,7 @@ impl UiState {
         );
 
         // Bottom controls row: Prev, Play/Pause, Next, EQ, and inline volume (all Liquid Glass!)
-        let ctrl_y = cy + 131.0 * s + lyrics_extra_h;
+        let ctrl_y = cy + 161.0 * s + lyrics_extra_h;
         let prev_rect = RectF {
             x: cx + pad_x,
             y: ctrl_y - 16.0,
@@ -6916,7 +7194,6 @@ impl UiState {
             }
             r.pop_rect_clip();
         }
-        draw_page_dots(r, &mut self.widgets, ExpandedPanel::Media);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6938,30 +7215,30 @@ impl UiState {
         let inner_w = cw - pad * 2.0;
         let lang = Lang::from_code(&self.config.language);
         let tr = i18n::tr(lang);
+        let pal = self.studio_palette();
 
-        // Top Row: Back + Title + [EN | VI | 中文] + Close X
+        // Top Row: Back + Title + [VI | EN] + Close X
         let back_rect = RectF {
             x: inner_x,
             y: cy + 14.0,
             w: 28.0,
             h: 28.0,
         };
+        let back_hov = back_rect.contains(self.mouse_x, self.mouse_y);
         r.fill_circle(
             back_rect.x + 14.0,
             back_rect.y + 14.0,
             14.0,
-            Rgba::new(
-                1.0,
-                1.0,
-                1.0,
-                if back_rect.contains(self.mouse_x, self.mouse_y) {
-                    0.24
-                } else {
-                    0.12
-                },
-            ),
+            if pal.is_gh {
+                if back_hov { pal.control_hover } else { pal.card_bg }
+            } else {
+                Rgba::new(1.0, 1.0, 1.0, if back_hov { 0.24 } else { 0.12 })
+            },
         );
-        draw_back_icon(r, back_rect.x + 14.0, back_rect.y + 14.0, Rgba::new(1.0, 1.0, 1.0, 0.94));
+        if pal.is_gh {
+            r.draw_circle(back_rect.x + 14.0, back_rect.y + 14.0, 14.0, 1.0, pal.card_border);
+        }
+        draw_back_icon(r, back_rect.x + 14.0, back_rect.y + 14.0, pal.text_primary);
         self.widgets.push(HitItem {
             rect: back_rect,
             action: WidgetAction::CloseStudio,
@@ -6976,7 +7253,7 @@ impl UiState {
             family,
             13.5 * fscale,
             700,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            pal.text_primary,
             TextAlign::Left,
             crisp,
         );
@@ -6992,8 +7269,11 @@ impl UiState {
             lang_box_w,
             lang_box_h,
             12.0,
-            Rgba::new(1.0, 1.0, 1.0, 0.10),
+            pal.tab_bar_bg,
         );
+        if pal.is_gh {
+            r.draw_rounded_rect(lang_box_x, lang_box_y, lang_box_w, lang_box_h, 12.0, 1.0, pal.card_border);
+        }
         let lang_items = [("VI", "vi", Lang::Vi), ("EN", "en", Lang::En)];
         let seg_w = (lang_box_w - 4.0) / 2.0;
         for (i, (lbl, code, l)) in lang_items.iter().enumerate() {
@@ -7013,9 +7293,13 @@ impl UiState {
                     lr.h,
                     10.0,
                     if active {
-                        Rgba::new(1.0, 1.0, 1.0, 0.24)
+                        if pal.is_gh {
+                            accent.with_alpha(0.20)
+                        } else {
+                            Rgba::new(1.0, 1.0, 1.0, 0.24)
+                        }
                     } else {
-                        Rgba::new(1.0, 1.0, 1.0, 0.14)
+                        pal.control_hover
                     },
                 );
             }
@@ -7031,7 +7315,7 @@ impl UiState {
                 if active {
                     accent
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.78)
+                    pal.text_secondary
                 },
                 TextAlign::Center,
                 crisp,
@@ -7048,26 +7332,25 @@ impl UiState {
             w: 28.0,
             h: 28.0,
         };
+        let close_hov = close_rect.contains(self.mouse_x, self.mouse_y);
         r.fill_circle(
             close_rect.x + 14.0,
             close_rect.y + 14.0,
             14.0,
-            Rgba::new(
-                1.0,
-                1.0,
-                1.0,
-                if close_rect.contains(self.mouse_x, self.mouse_y) {
-                    0.24
-                } else {
-                    0.12
-                },
-            ),
+            if pal.is_gh {
+                if close_hov { pal.control_hover } else { pal.card_bg }
+            } else {
+                Rgba::new(1.0, 1.0, 1.0, if close_hov { 0.24 } else { 0.12 })
+            },
         );
+        if pal.is_gh {
+            r.draw_circle(close_rect.x + 14.0, close_rect.y + 14.0, 14.0, 1.0, pal.card_border);
+        }
         draw_close_icon(
             r,
             close_rect.x + 14.0,
             close_rect.y + 14.0,
-            Rgba::new(1.0, 1.0, 1.0, 0.94),
+            pal.text_primary,
         );
         self.widgets.push(HitItem {
             rect: close_rect,
@@ -7077,7 +7360,10 @@ impl UiState {
         // Row 2: 3 Clean Tabs (Engine / Glass / Island)
         let nav_y = cy + 50.0;
         let nav_h = 30.0;
-        r.fill_rounded_rect(inner_x, nav_y, inner_w, nav_h, 15.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+        r.fill_rounded_rect(inner_x, nav_y, inner_w, nav_h, 15.0, pal.tab_bar_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(inner_x, nav_y, inner_w, nav_h, 15.0, 1.0, pal.card_border);
+        }
         let tabs = [
             (StudioTab::Engine, tr.tab_engine),
             (StudioTab::Glass, tr.tab_glass),
@@ -7100,8 +7386,19 @@ impl UiState {
                     tr.w,
                     tr.h,
                     12.0,
-                    Rgba::new(1.0, 1.0, 1.0, if active { 0.24 } else { 0.10 }),
+                    if active {
+                        if pal.is_gh {
+                            accent.with_alpha(0.20)
+                        } else {
+                            Rgba::new(1.0, 1.0, 1.0, 0.24)
+                        }
+                    } else {
+                        pal.control_hover
+                    },
                 );
+            }
+            if active && pal.is_gh {
+                r.draw_rounded_rect(tr.x, tr.y, tr.w, tr.h, 12.0, 1.0, accent.with_alpha(0.65));
             }
             r.draw_text(
                 label,
@@ -7112,7 +7409,11 @@ impl UiState {
                 family,
                 12.0 * fscale,
                 600,
-                Rgba::new(1.0, 1.0, 1.0, if active { 1.0 } else { 0.76 }),
+                if active {
+                    if pal.is_gh { accent } else { pal.text_primary }
+                } else {
+                    pal.text_secondary
+                },
                 TextAlign::Center,
                 crisp,
             );
@@ -7332,7 +7633,13 @@ impl UiState {
                         pr.h,
                         12.0,
                         if active {
-                            Rgba::new(1.0, 1.0, 1.0, 0.24)
+                            if pal.is_gh {
+                                accent.with_alpha(0.20)
+                            } else {
+                                Rgba::new(1.0, 1.0, 1.0, 0.24)
+                            }
+                        } else if pal.is_gh {
+                            if hov { pal.control_hover } else { pal.card_bg }
                         } else {
                             Rgba::new(1.0, 1.0, 1.0, if hov { 0.16 } else { 0.08 })
                         },
@@ -7345,9 +7652,9 @@ impl UiState {
                         12.0,
                         1.0,
                         if active {
-                            Rgba::new(1.0, 1.0, 1.0, 0.52)
+                            if pal.is_gh { accent.with_alpha(0.75) } else { Rgba::new(1.0, 1.0, 1.0, 0.52) }
                         } else {
-                            Rgba::new(1.0, 1.0, 1.0, 0.16)
+                            pal.card_border
                         },
                     );
                     r.draw_text(
@@ -7362,7 +7669,7 @@ impl UiState {
                         if active {
                             accent
                         } else {
-                            Rgba::new(1.0, 1.0, 1.0, 0.90)
+                            pal.text_primary
                         },
                         TextAlign::Center,
                         crisp,
@@ -7469,7 +7776,10 @@ impl UiState {
 
                 // Accent Color Row
                 let rh = 48.0;
-                r.fill_rounded_rect(inner_x, y, row_w, rh, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+                r.fill_rounded_rect(inner_x, y, row_w, rh, 14.0, pal.card_bg);
+                if pal.is_gh {
+                    r.draw_rounded_rect(inner_x, y, row_w, rh, 14.0, 1.0, pal.card_border);
+                }
                 r.draw_text(
                     tr.accent_title,
                     inner_x + 12.0,
@@ -7479,7 +7789,7 @@ impl UiState {
                     family,
                     12.0 * fscale,
                     600,
-                    Rgba::new(1.0, 1.0, 1.0, 0.96),
+                    pal.text_primary,
                     TextAlign::Left,
                     crisp,
                 );
@@ -7492,7 +7802,7 @@ impl UiState {
                     family,
                     11.0 * fscale,
                     base_w,
-                    Rgba::new(1.0, 1.0, 1.0, 0.65),
+                    pal.text_secondary,
                     TextAlign::Left,
                     crisp,
                 );
@@ -8362,7 +8672,10 @@ impl UiState {
 
                 // Reset row
                 let rrow_h = 46.0;
-                r.fill_rounded_rect(inner_x, y, row_w, rrow_h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+                r.fill_rounded_rect(inner_x, y, row_w, rrow_h, 14.0, pal.card_bg);
+                if pal.is_gh {
+                    r.draw_rounded_rect(inner_x, y, row_w, rrow_h, 14.0, 1.0, pal.card_border);
+                }
                 r.draw_text(
                     tr.reset_title,
                     inner_x + 12.0,
@@ -8372,7 +8685,7 @@ impl UiState {
                     family,
                     12.0 * fscale,
                     600,
-                    Rgba::new(1.0, 1.0, 1.0, 0.96),
+                    pal.text_primary,
                     TextAlign::Left,
                     crisp,
                 );
@@ -8385,7 +8698,7 @@ impl UiState {
                     family,
                     11.0 * fscale,
                     base_w,
-                    Rgba::new(1.0, 1.0, 1.0, 0.65),
+                    pal.text_secondary,
                     TextAlign::Left,
                     crisp,
                 );
@@ -8458,7 +8771,11 @@ impl UiState {
         if y + h <= view_y || y >= view_y + view_h {
             return y + h + 8.0;
         }
-        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+        let pal = self.studio_palette();
+        r.fill_rounded_rect(x, y, w, h, 14.0, pal.card_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(x, y, w, h, 14.0, 1.0, pal.card_border);
+        }
 
         // Measure total pills width first so they NEVER wrap!
         let mut widths = [0.0f32; 8];
@@ -8480,7 +8797,7 @@ impl UiState {
             family,
             12.0 * fscale,
             600,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            pal.text_primary,
             TextAlign::Left,
             crisp,
         );
@@ -8493,7 +8810,7 @@ impl UiState {
             family,
             11.0 * fscale,
             base_w,
-            Rgba::new(1.0, 1.0, 1.0, 0.65),
+            pal.text_secondary,
             TextAlign::Left,
             crisp,
         );
@@ -8515,9 +8832,15 @@ impl UiState {
                 pr.h,
                 12.0,
                 if *active {
-                    Rgba::new(1.0, 1.0, 1.0, 0.24)
+                    if pal.is_gh {
+                        accent.with_alpha(0.20)
+                    } else {
+                        Rgba::new(1.0, 1.0, 1.0, 0.24)
+                    }
+                } else if hov {
+                    pal.control_hover
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, if hov { 0.18 } else { 0.10 })
+                    pal.control_bg
                 },
             );
             if *active {
@@ -8528,8 +8851,14 @@ impl UiState {
                     pr.h,
                     12.0,
                     1.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.48),
+                    if pal.is_gh {
+                        accent.with_alpha(0.68)
+                    } else {
+                        Rgba::new(1.0, 1.0, 1.0, 0.48)
+                    },
                 );
+            } else if pal.is_gh {
+                r.draw_rounded_rect(pr.x, pr.y, pr.w, pr.h, 12.0, 1.0, pal.card_border);
             }
             r.draw_text(
                 lbl,
@@ -8543,7 +8872,7 @@ impl UiState {
                 if *active {
                     accent
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.82)
+                    pal.text_primary
                 },
                 TextAlign::Center,
                 crisp,
@@ -8581,7 +8910,11 @@ impl UiState {
         if y + h <= view_y || y >= view_y + view_h {
             return y + h + 8.0;
         }
-        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+        let pal = self.studio_palette();
+        r.fill_rounded_rect(x, y, w, h, 14.0, pal.card_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(x, y, w, h, 14.0, 1.0, pal.card_border);
+        }
 
         // 3 clean presets rendered in their own font: native Segoe Var + embedded Inter & Plus Jakarta Sans (SIL OFL)
         let presets = [
@@ -8607,7 +8940,7 @@ impl UiState {
             family,
             12.0 * fscale,
             600,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            pal.text_primary,
             TextAlign::Left,
             crisp,
         );
@@ -8620,7 +8953,7 @@ impl UiState {
             family,
             11.0 * fscale,
             base_w,
-            Rgba::new(1.0, 1.0, 1.0, 0.65),
+            pal.text_secondary,
             TextAlign::Left,
             crisp,
         );
@@ -8642,9 +8975,15 @@ impl UiState {
                 pr.h,
                 12.0,
                 if active {
-                    Rgba::new(1.0, 1.0, 1.0, 0.24)
+                    if pal.is_gh {
+                        accent.with_alpha(0.20)
+                    } else {
+                        Rgba::new(1.0, 1.0, 1.0, 0.24)
+                    }
+                } else if hov {
+                    pal.control_hover
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, if hov { 0.18 } else { 0.10 })
+                    pal.control_bg
                 },
             );
             if active {
@@ -8655,8 +8994,14 @@ impl UiState {
                     pr.h,
                     12.0,
                     1.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.48),
+                    if pal.is_gh {
+                        accent.with_alpha(0.68)
+                    } else {
+                        Rgba::new(1.0, 1.0, 1.0, 0.48)
+                    },
                 );
+            } else if pal.is_gh {
+                r.draw_rounded_rect(pr.x, pr.y, pr.w, pr.h, 12.0, 1.0, pal.card_border);
             }
             r.draw_text(
                 lbl,
@@ -8670,7 +9015,7 @@ impl UiState {
                 if active {
                     accent
                 } else {
-                    Rgba::new(1.0, 1.0, 1.0, 0.86)
+                    pal.text_primary
                 },
                 TextAlign::Center,
                 crisp,
@@ -8714,7 +9059,11 @@ impl UiState {
         if y + h <= view_y || y >= view_y + view_h {
             return y + h + 8.0;
         }
-        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+        let pal = self.studio_palette();
+        r.fill_rounded_rect(x, y, w, h, 14.0, pal.card_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(x, y, w, h, 14.0, 1.0, pal.card_border);
+        }
         r.draw_text(
             title,
             x + 12.0,
@@ -8724,7 +9073,7 @@ impl UiState {
             family,
             12.0 * fscale,
             600,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            pal.text_primary,
             TextAlign::Left,
             crisp,
         );
@@ -8737,7 +9086,7 @@ impl UiState {
             family,
             11.0 * fscale,
             base_w,
-            Rgba::new(1.0, 1.0, 1.0, 0.65),
+            pal.text_secondary,
             TextAlign::Left,
             crisp,
         );
@@ -8805,7 +9154,11 @@ impl UiState {
         if y + h <= view_y || y >= view_y + view_h {
             return y + h + 8.0;
         }
-        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
+        let pal = self.studio_palette();
+        r.fill_rounded_rect(x, y, w, h, 14.0, pal.card_bg);
+        if pal.is_gh {
+            r.draw_rounded_rect(x, y, w, h, 14.0, 1.0, pal.card_border);
+        }
         r.draw_text(
             title,
             x + 12.0,
@@ -8815,7 +9168,7 @@ impl UiState {
             family,
             12.0 * fscale,
             600,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
+            pal.text_primary,
             TextAlign::Left,
             crisp,
         );
@@ -8828,7 +9181,7 @@ impl UiState {
             family,
             11.0 * fscale,
             base_w,
-            Rgba::new(1.0, 1.0, 1.0, 0.65),
+            pal.text_secondary,
             TextAlign::Left,
             crisp,
         );
@@ -8848,7 +9201,7 @@ impl UiState {
             if on {
                 accent
             } else {
-                Rgba::new(1.0, 1.0, 1.0, 0.22)
+                pal.toggle_off
             },
         );
         let knob_x = if on { sw.x + 27.0 } else { sw.x + 11.0 };
@@ -8876,6 +9229,7 @@ impl UiState {
     ) {
         let focused = self.focused_field == Some(field);
         let hov = rect.contains(self.mouse_x, self.mouse_y);
+        let pal = self.studio_palette();
         r.fill_rounded_rect(
             rect.x,
             rect.y,
@@ -8884,10 +9238,22 @@ impl UiState {
             8.0,
             if focused {
                 accent.with_alpha(0.18)
+            } else if hov {
+                pal.control_hover
             } else {
-                Rgba::new(1.0, 1.0, 1.0, if hov { 0.16 } else { 0.11 })
+                pal.control_bg
             },
         );
+        if focused && self.edit_select_all && !self.edit_buffer.is_empty() {
+            r.fill_rounded_rect(
+                rect.x + 2.0,
+                rect.y + 2.0,
+                rect.w - 4.0,
+                rect.h - 4.0,
+                6.0,
+                accent.with_alpha(0.28),
+            );
+        }
         r.draw_rounded_rect(
             rect.x,
             rect.y,
@@ -8898,7 +9264,7 @@ impl UiState {
             if focused {
                 accent.with_alpha(0.9)
             } else {
-                Rgba::new(1.0, 1.0, 1.0, 0.22)
+                pal.card_border
             },
         );
 
@@ -8909,7 +9275,7 @@ impl UiState {
                 .as_millis()
                 / 500)
                 .is_multiple_of(2);
-            if blink {
+            if blink && !self.edit_select_all {
                 format!("{}|", self.edit_buffer)
             } else {
                 self.edit_buffer.clone()
@@ -8928,7 +9294,7 @@ impl UiState {
             family,
             12.0 * fscale,
             600,
-            Rgba::new(1.0, 1.0, 1.0, 0.98),
+            pal.text_primary,
             TextAlign::Right,
             crisp,
         );
@@ -8942,7 +9308,7 @@ impl UiState {
                 family,
                 10.5 * fscale,
                 600,
-                Rgba::new(1.0, 1.0, 1.0, 0.56),
+                pal.text_secondary,
                 TextAlign::Right,
                 crisp,
             );
@@ -10378,5 +10744,99 @@ mod tests {
         assert_eq!(free.preset, None);
         assert!((free.left - 420.0).abs() < 0.01);
         assert!((free.top - 360.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn clipboard_scroll_and_paste_action() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 10.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        for i in 1..=8 {
+            ui.clipboard_history.push_copied(format!("clip item {i}"));
+        }
+        ui.expanded = true;
+        ui.expanded_panel = ExpandedPanel::Clipboard;
+        ui.clip_max_scroll = 96.0;
+        ui.clip_list_rect = RectF {
+            x: 20.0,
+            y: 80.0,
+            w: 400.0,
+            h: 140.0,
+        };
+        ui.mouse_x = 100.0;
+        ui.mouse_y = 120.0;
+
+        // Scrolling inside clipboard list scrolls internally without leaving Clipboard panel
+        assert!(ui.on_wheel(-120).is_empty());
+        assert_eq!(ui.expanded_panel, ExpandedPanel::Clipboard);
+        assert!(ui.clip_scroll_y > 0.0);
+
+        // Clicking a clip row triggers PasteClipText, collapses Island, and shows ClipPasted HUD
+        ui.widgets.push(HitItem {
+            rect: RectF {
+                x: 28.0,
+                y: 86.0,
+                w: 300.0,
+                h: 28.0,
+            },
+            action: WidgetAction::PasteClipText("clip item 8".to_string()),
+        });
+        let (fx, _drag) = ui.on_mouse_down(60.0, 96.0);
+        assert!(!ui.expanded);
+        assert!(fx.iter().any(|e| matches!(e, UiEffect::SetFocusable(false))));
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, UiEffect::PasteClipText(t) if t == "clip item 8")));
+        assert!(matches!(
+            ui.system_hud.as_ref().map(|(k, _)| k),
+            Some(SystemHudKind::ClipPasted)
+        ));
+    }
+
+    #[test]
+    fn quick_capture_ctrl_a_ctrl_v_ctrl_backspace() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 10.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.open_quick_capture();
+        for c in "hello world".chars() {
+            let _ = ui.on_char(c);
+        }
+        assert_eq!(ui.edit_buffer, "hello world");
+
+        // Ctrl+Backspace deletes the trailing word ("world")
+        let _ = ui.on_char('\x7f');
+        assert_eq!(ui.edit_buffer, "hello ");
+
+        // Ctrl+A selects all; typing or pasting replaces the buffer
+        let _ = ui.on_char('\x01');
+        assert!(ui.edit_select_all);
+
+        let fx_paste = ui.on_char('\x16');
+        assert!(matches!(
+            fx_paste.as_slice(),
+            [UiEffect::PasteIntoFocusedField]
+        ));
+        ui.paste_into_focused_field("line 1\nline 2");
+        assert_eq!(ui.edit_buffer, "line 1 line 2");
+        assert!(!ui.edit_select_all);
+
+        // Ctrl+A followed by Backspace clears the whole buffer
+        let _ = ui.on_char('\x01');
+        let _ = ui.on_char('\x08');
+        assert!(ui.edit_buffer.is_empty());
+        assert!(!ui.edit_select_all);
     }
 }

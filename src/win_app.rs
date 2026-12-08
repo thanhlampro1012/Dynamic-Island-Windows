@@ -1278,6 +1278,17 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 ctx.ui.clipboard_history.ignore_next = Some(text.clone());
                 let _ = clipboard::write_clipboard_text(&text);
             }
+            UiEffect::PasteClipText(text) => {
+                ctx.ui.clipboard_history.ignore_next = Some(text.clone());
+                if clipboard::write_clipboard_text(&text) {
+                    clipboard::send_ctrl_v_async(ctx.hwnd.0 as isize);
+                }
+            }
+            UiEffect::PasteIntoFocusedField => {
+                if let Some(txt) = clipboard::read_clipboard_text() {
+                    ctx.ui.paste_into_focused_field(&txt);
+                }
+            }
             UiEffect::TriggerScreenshot => {
                 system::open_file_path("ms-screenclip:");
             }

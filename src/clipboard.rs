@@ -6,7 +6,10 @@ use windows::Win32::System::DataExchange::{
     RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW};
 
 const CF_UNICODETEXT_ID: u32 = 13;
 const MAX_CLIP_RECENT: usize = 8;
@@ -91,6 +94,38 @@ pub fn write_clipboard_text(text: &str) -> bool {
         }
         SetClipboardData(CF_UNICODETEXT_ID, HANDLE(hmem.0)).is_ok()
     }
+}
+
+/// Collapses the Island first, waits briefly, then sends Ctrl+V to the active foreground window.
+pub fn send_ctrl_v_async(island_hwnd_raw: isize) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(55));
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0 as isize == 0 || fg.0 as isize == island_hwnd_raw {
+                return;
+            }
+            let make_key = |vk: u16, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            let inputs = [
+                make_key(VK_CONTROL.0, Default::default()),
+                make_key(VK_V.0, Default::default()),
+                make_key(VK_V.0, KEYEVENTF_KEYUP),
+                make_key(VK_CONTROL.0, KEYEVENTF_KEYUP),
+            ];
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    });
 }
 
 #[derive(Debug, Clone, Default)]
