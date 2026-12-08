@@ -10,11 +10,11 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IAudioCaptureClient,
-    IAudioClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, AUDIO_VOLUME_NOTIFICATION_DATA,
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
+    IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -418,6 +418,60 @@ pub fn toggle_mute() -> Result<VolumeState, String> {
             muted: !muted,
         })
     })
+}
+
+fn with_capture_endpoint<F, R>(role: ERole, f: F) -> Result<R, String>
+where
+    F: FnOnce(&IAudioEndpointVolume) -> Result<R, String>,
+{
+    unsafe {
+        let _com = ComInitGuard::new();
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("CoCreateInstance failed: {e}"))?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eCapture, role)
+            .map_err(|e| format!("GetDefaultAudioEndpoint(eCapture) failed: {e}"))?;
+        let endpoint: IAudioEndpointVolume = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate capture IAudioEndpointVolume failed: {e}"))?;
+        f(&endpoint)
+    }
+}
+
+/// Returns whether the default Windows communications/console microphone is muted.
+pub fn get_mic_muted() -> Option<bool> {
+    with_capture_endpoint(eCommunications, |ep| unsafe {
+        ep.GetMute().map(|b| b.as_bool()).map_err(|e| e.to_string())
+    })
+    .or_else(|_| {
+        with_capture_endpoint(eConsole, |ep| unsafe {
+            ep.GetMute().map(|b| b.as_bool()).map_err(|e| e.to_string())
+        })
+    })
+    .ok()
+}
+
+/// Toggles global Windows microphone mute across both Communications and Console capture endpoints.
+pub fn toggle_mic_mute() -> Result<bool, String> {
+    let cur = get_mic_muted().unwrap_or(false);
+    let next = !cur;
+    let res_comm = with_capture_endpoint(eCommunications, |ep| unsafe {
+        ep.SetMute(next, &APP_AUDIO_CTX_GUID)
+            .map_err(|e| e.to_string())
+    });
+    let res_cons = with_capture_endpoint(eConsole, |ep| unsafe {
+        ep.SetMute(next, &APP_AUDIO_CTX_GUID)
+            .map_err(|e| e.to_string())
+    });
+    if res_comm.is_ok() || res_cons.is_ok() {
+        Ok(next)
+    } else {
+        Err(res_comm
+            .err()
+            .or_else(|| res_cons.err())
+            .unwrap_or_else(|| "No capture device".to_string()))
+    }
 }
 
 /// Starts a 100% event-driven Core Audio volume & device monitor (ZERO periodic polling, 0.00% idle CPU).

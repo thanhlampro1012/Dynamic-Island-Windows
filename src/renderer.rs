@@ -208,6 +208,7 @@ struct GlassBtnKey {
 struct GlassPanelCache {
     tint_rgb: u32,
     spec_q: u8,
+    github_dimmed: bool,
     body: Option<ID2D1LinearGradientBrush>,
     sheen: Option<ID2D1RadialGradientBrush>,
     caustic: Option<ID2D1RadialGradientBrush>,
@@ -241,6 +242,7 @@ pub struct NativeRenderer {
     prev_dirty_rect: Option<RECT>,
     prev2_dirty_rect: Option<RECT>,
     full_present_countdown: u8,
+    pub github_dimmed: bool,
     pub device_lost: bool,
     pub phys_w: u32,
     pub phys_h: u32,
@@ -437,6 +439,7 @@ impl NativeRenderer {
                 prev_dirty_rect: None,
                 prev2_dirty_rect: None,
                 full_present_countdown: 2,
+                github_dimmed: false,
                 device_lost: false,
                 phys_w,
                 phys_h,
@@ -517,7 +520,7 @@ impl NativeRenderer {
     ) {
         let scale = (self.dpi / 96.0).max(1.0);
         if let Some(ref mut b) = self.backdrop {
-            let frosted = preset == "frosted" || preset == "smoked";
+            let frosted = preset == "frosted" || preset == "smoked" || preset == "github-dark-dimmed";
             b.set_frosted_mode(frosted);
             b.update_capsule(x, y, w, h, r, scale, opacity);
         }
@@ -897,6 +900,7 @@ impl NativeRenderer {
             "frosted" => 1u8,
             "smoked" => 2u8,
             "crystal" => 3u8,
+            "github-dark-dimmed" => 4u8,
             _ => 0u8,
         };
         let alpha = glass_alpha.clamp(0.20, 0.92);
@@ -991,6 +995,25 @@ impl NativeRenderer {
                     )
                 }
             }
+            4 => {
+                // GitHub Dark Dimmed (#2d333b -> #22272e -> #1c2128)
+                let a_top = (alpha * 0.72 + 0.26 + studio_floor).clamp(0.78, 0.96);
+                let a_mid = (alpha * 0.74 + 0.28 + studio_floor).clamp(0.82, 0.97);
+                let a_bot = (alpha * 0.76 + 0.30 + studio_floor).clamp(0.84, 0.98);
+                if let Some(w) = wt_rgb {
+                    (
+                        mix_rgb((45.0 / 255.0, 51.0 / 255.0, 59.0 / 255.0), w, 0.12, a_top),
+                        mix_rgb((34.0 / 255.0, 39.0 / 255.0, 46.0 / 255.0), w, 0.10, a_mid),
+                        mix_rgb((28.0 / 255.0, 33.0 / 255.0, 40.0 / 255.0), w, 0.08, a_bot),
+                    )
+                } else {
+                    (
+                        Rgba::u8(45, 51, 59, a_top),
+                        Rgba::u8(34, 39, 46, a_mid),
+                        Rgba::u8(28, 33, 40, a_bot),
+                    )
+                }
+            }
             _ => {
                 // Liquid (default flagship glass)
                 let t = ((alpha - 0.20) / 0.68).clamp(0.0, 1.0);
@@ -1028,7 +1051,24 @@ impl NativeRenderer {
             D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(6, 10, 18, scrim_bot).to_d2d() },
         ]);
 
-        let (sheen, caustic, cap_fresnel, inner_bevel, rim) = if spec > 0.02 {
+        let (sheen, caustic, cap_fresnel, inner_bevel, rim) = if preset_id == 4 {
+            // GitHub Dark Dimmed crisp subtle #444c56 border + soft #cdd9e5 top highlight
+            let border_a = (0.72 + 0.25 * spec).min(0.96);
+            let rm = self.make_linear_brush(&[
+                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(205, 217, 229, (0.22 * spec).max(0.10)).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::u8(68, 76, 86, border_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(68, 76, 86, border_a).to_d2d() },
+            ]);
+            let s = if spec > 0.05 {
+                self.make_radial_brush(&[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(205, 217, 229, 0.08 * spec).to_d2d() },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d() },
+                ])
+            } else {
+                None
+            };
+            (s, None, None, None, rm)
+        } else if spec > 0.02 {
             let sheen_mid = if let Some(w) = wt_rgb {
                 mix_rgb((1.0, 1.0, 1.0), w, 0.45, (0.11 * spec * boost).min(0.20))
             } else {
@@ -1678,7 +1718,7 @@ impl NativeRenderer {
             hovered,
             active,
             primary,
-            accent_rgb: 0,
+            accent_rgb: u32::from(self.github_dimmed),
         };
 
         if !self.btn_brushes.contains_key(&key) {
@@ -1686,7 +1726,19 @@ impl NativeRenderer {
                 self.btn_brushes.clear();
             }
             let _ = accent;
-            let (top_col, mid_col, bot_col, rim_top, rim_bot) = if primary {
+            let (top_col, mid_col, bot_col, rim_top, rim_bot) = if self.github_dimmed {
+                if primary {
+                    let top = if hovered { Rgba::u8(83, 155, 245, 0.34) } else { Rgba::u8(83, 155, 245, 0.24) };
+                    let bot = Rgba::u8(45, 51, 59, 0.92);
+                    (top, Rgba::u8(55, 62, 71, 0.94), bot, Rgba::u8(83, 155, 245, 0.85), Rgba::u8(68, 76, 86, 0.90))
+                } else if active {
+                    let top = if hovered { Rgba::u8(68, 76, 86, 0.95) } else { Rgba::u8(55, 62, 71, 0.94) };
+                    (top, Rgba::u8(45, 51, 59, 0.94), Rgba::u8(34, 39, 46, 0.95), Rgba::u8(118, 131, 144, 0.78), Rgba::u8(68, 76, 86, 0.88))
+                } else {
+                    let top = if hovered { Rgba::u8(55, 62, 71, 0.95) } else { Rgba::u8(45, 51, 59, 0.90) };
+                    (top, Rgba::u8(39, 44, 52, 0.90), Rgba::u8(34, 39, 46, 0.92), Rgba::u8(118, 131, 144, if hovered { 0.65 } else { 0.42 }), Rgba::u8(68, 76, 86, 0.85))
+                }
+            } else if primary {
                 let h: f32 = if hovered { 0.09 } else { 0.0 };
                 (
                     Rgba::new(1.0, 1.0, 1.0, (0.38f32 + h).min(0.55)),
@@ -1775,7 +1827,7 @@ impl NativeRenderer {
             hovered,
             active,
             primary: false,
-            accent_rgb: 0,
+            accent_rgb: u32::from(self.github_dimmed),
         };
 
         if !self.btn_brushes.contains_key(&key) {
@@ -1783,7 +1835,15 @@ impl NativeRenderer {
                 self.btn_brushes.clear();
             }
             let _ = accent;
-            let (top_col, bot_col, rim_top, rim_bot) = if active {
+            let (top_col, bot_col, rim_top, rim_bot) = if self.github_dimmed {
+                if active {
+                    let top = if hovered { Rgba::u8(68, 76, 86, 0.96) } else { Rgba::u8(55, 62, 71, 0.94) };
+                    (top, Rgba::u8(45, 51, 59, 0.96), Rgba::u8(118, 131, 144, 0.78), Rgba::u8(68, 76, 86, 0.90))
+                } else {
+                    let top = if hovered { Rgba::u8(55, 62, 71, 0.94) } else { Rgba::u8(45, 51, 59, 0.88) };
+                    (top, Rgba::u8(34, 39, 46, 0.90), Rgba::u8(118, 131, 144, if hovered { 0.62 } else { 0.36 }), Rgba::u8(68, 76, 86, 0.85))
+                }
+            } else if active {
                 let hv = if hovered { 0.08 } else { 0.0 };
                 (
                     Rgba::new(1.0, 1.0, 1.0, 0.28 + hv),
@@ -1869,95 +1929,113 @@ impl NativeRenderer {
         let spec_q = (spec * 100.0).round() as u8;
 
         let need_rebuild = match self.glass_panel_brushes {
-            Some(ref c) => c.tint_rgb != tint_rgb || c.spec_q != spec_q,
+            Some(ref c) => {
+                c.tint_rgb != tint_rgb
+                    || c.spec_q != spec_q
+                    || c.github_dimmed != self.github_dimmed
+            }
             None => true,
         };
         if need_rebuild {
-            let body = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::new(
-                        0.72 + tint.r * 0.28,
-                        0.76 + tint.g * 0.24,
-                        0.82 + tint.b * 0.18,
-                        0.15 + 0.05 * spec,
-                    )
-                    .to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.48,
-                    color: Rgba::new(tint.r * 0.18, tint.g * 0.18, tint.b * 0.22, 0.22).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::new(
-                        0.50 + tint.r * 0.50,
-                        0.55 + tint.g * 0.45,
-                        0.62 + tint.b * 0.38,
-                        0.11 + 0.04 * spec,
-                    )
-                    .to_d2d(),
-                },
-            ]);
-            let sheen = self.make_radial_brush(&[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.55,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.06 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
-                },
-            ]);
-            let caustic = self.make_radial_brush(&[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: tint.with_alpha(0.18 * (0.4 + 0.6 * spec)).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: tint.with_alpha(0.0).to_d2d(),
-                },
-            ]);
-            let bevel = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.35,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::new(0.0, 0.0, 0.0, 0.12).to_d2d(),
-                },
-            ]);
-            let rim = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.16 + 0.36 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.45,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.08 + 0.06 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.80,
-                    color: tint.with_alpha(0.12 + 0.18 * spec).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, 0.14 + 0.22 * spec).to_d2d(),
-                },
-            ]);
+            let (body, sheen, caustic, bevel, rim) = if self.github_dimmed {
+                let b = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(45, 51, 59, 0.92).to_d2d() },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(34, 39, 46, 0.94).to_d2d() },
+                ]);
+                let rm = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(68, 76, 86, 0.92).to_d2d() },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(68, 76, 86, 0.82).to_d2d() },
+                ]);
+                (b, None, None, None, rm)
+            } else {
+                let body = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::new(
+                            0.72 + tint.r * 0.28,
+                            0.76 + tint.g * 0.24,
+                            0.82 + tint.b * 0.18,
+                            0.15 + 0.05 * spec,
+                        )
+                        .to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.48,
+                        color: Rgba::new(tint.r * 0.18, tint.g * 0.18, tint.b * 0.22, 0.22).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::new(
+                            0.50 + tint.r * 0.50,
+                            0.55 + tint.g * 0.45,
+                            0.62 + tint.b * 0.38,
+                            0.11 + 0.04 * spec,
+                        )
+                        .to_d2d(),
+                    },
+                ]);
+                let sheen = self.make_radial_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.55,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.06 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
+                    },
+                ]);
+                let caustic = self.make_radial_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: tint.with_alpha(0.18 * (0.4 + 0.6 * spec)).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: tint.with_alpha(0.0).to_d2d(),
+                    },
+                ]);
+                let bevel = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.35,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::new(0.0, 0.0, 0.0, 0.12).to_d2d(),
+                    },
+                ]);
+                let rim = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.16 + 0.36 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.45,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.08 + 0.06 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.80,
+                        color: tint.with_alpha(0.12 + 0.18 * spec).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::new(1.0, 1.0, 1.0, 0.14 + 0.22 * spec).to_d2d(),
+                    },
+                ]);
+                (body, sheen, caustic, bevel, rim)
+            };
             self.glass_panel_brushes = Some(GlassPanelCache {
                 tint_rgb,
                 spec_q,
+                github_dimmed: self.github_dimmed,
                 body,
                 sheen,
                 caustic,

@@ -1,24 +1,19 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-#[cfg(target_os = "windows")]
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-#[cfg(target_os = "windows")]
 use windows::core::{w, PCWSTR};
-#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
     WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
 };
-#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172,7 +167,6 @@ struct LrcLibRecord {
     instrumental: bool,
 }
 
-#[cfg(target_os = "windows")]
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -1076,286 +1070,6 @@ fn select_retimed_original(
     Some(lines)
 }
 
-// ------------------------------------------------------------------- NetEase Cloud Music Fallback
-// High-precision fallback for C-pop, J-pop, K-pop, V-pop, and anime OSTs via native WinHTTP.
-
-fn netease_norm(name: &str) -> String {
-    let n: String = fold_fullwidth(name)
-        .chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    n.replace("sloweddown", "slowed")
-        .replace("speedup", "spedup")
-}
-
-fn netease_names(v: &Value) -> Vec<String> {
-    let other = ["alia", "alias", "tns", "transNames"]
-        .into_iter()
-        .filter_map(|k| v[k].as_array())
-        .flatten()
-        .filter_map(Value::as_str);
-    v["name"]
-        .as_str()
-        .into_iter()
-        .chain(other)
-        .map(netease_norm)
-        .filter(|n| !n.is_empty())
-        .collect()
-}
-
-fn is_latin_script(s: &str) -> bool {
-    s.chars().filter(|c| c.is_alphabetic()).all(|c| {
-        c.is_ascii() || matches!(c, '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}')
-    })
-}
-
-/// Extracts the base non-Latin title before its English translation suffix
-/// (e.g. `"孤勇者 - Warrior of the Darkness"` -> `Some("孤勇者")`) while preserving version tags.
-pub fn netease_base_title(title: &str) -> Option<String> {
-    const VERSION_WORDS: &[&str] = &[
-        "live",
-        "remix",
-        "mix",
-        "edit",
-        "slowed",
-        "sped",
-        "speed",
-        "nightcore",
-        "daycore",
-        "reverb",
-        "acoustic",
-        "instrumental",
-        "inst",
-        "version",
-        "ver",
-        "cover",
-        "demo",
-        "karaoke",
-        "remaster",
-        "remastered",
-    ];
-    let t = fold_fullwidth(title);
-    let t = t.trim_end();
-    let (base, extra) = match t.rfind(['(', '[']) {
-        Some(open) if t.ends_with([')', ']']) => t.split_at(open),
-        _ => [" - ", " \u{2013} ", " \u{2014} "]
-            .into_iter()
-            .find_map(|dash| t.rsplit_once(dash))
-            .filter(|(_, extra)| {
-                extra.chars().any(char::is_alphabetic) && is_latin_script(extra)
-            })?,
-    };
-    let extra_low = extra.to_lowercase();
-    let is_version = extra_low
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| VERSION_WORDS.contains(&w))
-        || ["版", "现场", "現場", "伴奏", "翻唱"]
-            .iter()
-            .any(|w| extra_low.contains(w));
-    let base = (!is_version
-        && base.chars().any(char::is_alphabetic)
-        && !is_latin_script(base))
-    .then(|| base.trim_end().to_owned())?;
-    Some(netease_base_title(&base).unwrap_or(base))
-}
-
-fn netease_matches(hits: &Value, title: &str, artist: &str, duration_ms: u64) -> Vec<u64> {
-    struct Hit<'a> {
-        shortened: bool,
-        aliased: bool,
-        delta: u64,
-        id: u64,
-        length: u64,
-        name: String,
-        first: &'a str,
-        credits: Vec<String>,
-    }
-
-    let titles: Vec<String> = std::iter::once(title.to_owned())
-        .chain(netease_base_title(title))
-        .map(|t| netease_norm(&t))
-        .filter(|t| !t.is_empty())
-        .collect();
-    let (artist_latin, artist_norm) = (is_latin_script(artist), netease_norm(artist));
-    if titles.is_empty() || artist_norm.is_empty() {
-        return Vec::new();
-    }
-
-    let mut all = Vec::new();
-    let mut named = Vec::new();
-    let mut by_length = Vec::new();
-    for song in hits.as_array().into_iter().flatten() {
-        let Some(id) = song["id"].as_u64() else {
-            continue;
-        };
-        let Some(length) = song["dt"]
-            .as_u64()
-            .or_else(|| song["duration"].as_u64())
-        else {
-            continue;
-        };
-        let delta = length.abs_diff(duration_ms);
-        let artists = song["ar"]
-            .as_array()
-            .or_else(|| song["artists"].as_array())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let names = netease_names(song);
-        if delta > 4000 || !names.iter().any(|n| titles.contains(n)) {
-            continue;
-        }
-        let first = artists
-            .first()
-            .and_then(|a| a["name"].as_str())
-            .unwrap_or_default();
-        let mut credits: Vec<String> = artists
-            .iter()
-            .map(|a| netease_norm(a["name"].as_str().unwrap_or_default()))
-            .collect();
-        credits.sort();
-        let shortened = !names.contains(&titles[0]);
-        let name = netease_norm(song["name"].as_str().unwrap_or_default());
-        let hit = Hit {
-            shortened,
-            aliased: !titles.contains(&name),
-            delta,
-            id,
-            length,
-            name,
-            first,
-            credits,
-        };
-        if artists
-            .iter()
-            .any(|a| netease_names(a).contains(&artist_norm))
-        {
-            named.push(all.len());
-        } else if !first.is_empty() && delta <= 1000 && is_latin_script(first) != artist_latin {
-            by_length.push(all.len());
-        }
-        all.push(hit);
-    }
-
-    let picks = if !named.is_empty()
-        || by_length
-            .windows(2)
-            .any(|w| all[w[0]].first != all[w[1]].first)
-    {
-        named
-    } else {
-        by_length
-    };
-    let Some(best) = picks
-        .iter()
-        .map(|&i| &all[i])
-        .min_by_key(|h| (h.shortened, h.aliased, h.delta, h.id))
-    else {
-        return Vec::new();
-    };
-    let mut same: Vec<&Hit> = all
-        .iter()
-        .filter(|h| {
-            h.name == best.name
-                && h.credits == best.credits
-                && h.length.abs_diff(best.length) <= 1000
-        })
-        .collect();
-    same.sort_by_key(|h| (h.id != best.id, h.delta, h.id));
-    same.iter().map(|h| h.id).collect()
-}
-
-fn yrc_ms(s: &str) -> Option<i32> {
-    s.trim()
-        .parse()
-        .ok()
-        .filter(|ms| (0..=86_400_000).contains(ms))
-}
-
-fn yrc_stamp(s: &str) -> Option<(i32, i32, &str)> {
-    let (inner, after) = s.strip_prefix('(')?.split_once(')')?;
-    let mut n = inner.split(',');
-    let start = n.next().and_then(yrc_ms)?;
-    let dur = n.next().and_then(yrc_ms)?;
-    let flag = n.next()?;
-    if n.next().is_some() {
-        return None;
-    }
-    flag.trim().parse::<i32>().ok()?;
-    Some((start, dur, after))
-}
-
-/// Parses NetEase word-timed `yrc` (`[start,dur](start,dur,0)word...`) into clean synced lines
-/// with accurate instrumental gap markers (>5s silence clears the last sung line!).
-pub fn parse_yrc(text: &str, song_secs: Option<f64>) -> Vec<LyricLine> {
-    let mut entries: Vec<(f64, Option<f64>, String)> = Vec::new();
-    for raw in text.lines() {
-        let trimmed = raw.trim();
-        let Some((head, mut rest)) = trimmed.strip_prefix('[').and_then(|r| r.split_once(']'))
-        else {
-            continue;
-        };
-        let Some((Some(start_ms), Some(dur_ms))) = head
-            .split_once(',')
-            .map(|(s, d)| (yrc_ms(s), yrc_ms(d)))
-        else {
-            continue;
-        };
-        let mut line_text = String::new();
-        while let Some(c) = rest.chars().next() {
-            if let Some((_, _, after)) = yrc_stamp(rest) {
-                rest = after;
-            } else {
-                line_text.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
-        }
-        let cleaned = line_text.trim().to_string();
-        if cleaned.is_empty() || is_credit_or_notice_line(&cleaned) {
-            continue;
-        }
-        let start = start_ms as f64 / 1000.0;
-        let end = if dur_ms > 0 {
-            Some((start_ms + dur_ms) as f64 / 1000.0)
-        } else {
-            None
-        };
-        entries.push((start, end, cleaned));
-        if entries.len() >= 2000 {
-            break;
-        }
-    }
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    entries.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    insert_instrumental_breaks(entries, song_secs)
-}
-
-fn extract_netease_lyrics(value: &Value, song_secs: f64) -> Vec<LyricLine> {
-    if let Some(yrc) = value["yrc"]["lyric"].as_str() {
-        let parsed = parse_yrc(yrc, Some(song_secs));
-        if !parsed.is_empty() {
-            return parsed;
-        }
-    }
-    if let Some(lrc) = value["lrc"]["lyric"].as_str() {
-        let parsed = parse_lrc_with_duration(lrc, Some(song_secs));
-        // Reject untimed NetEase responses where every sung line shares timestamp 0
-        let sung_times: Vec<f64> = parsed
-            .iter()
-            .filter(|l| !l.text.is_empty())
-            .map(|l| l.time_secs)
-            .collect();
-        let has_timing = sung_times.windows(2).any(|w| (w[0] - w[1]).abs() > 0.01)
-            || (sung_times.len() == 1 && sung_times[0] > 0.0);
-        if has_timing {
-            return parsed;
-        }
-    }
-    Vec::new()
-}
-
 // ------------------------------------------------------------------- Persistent Disk Cache
 // Atomic writes, separate found/not-found TTLs, and LRU cap eviction by mtime (~2-4 KB per song JSON).
 
@@ -1393,34 +1107,10 @@ fn fnv1a_64(s: &str) -> u64 {
 
 impl LyricsDiskCache {
     fn default_dir() -> PathBuf {
-        #[cfg(target_os = "windows")]
-        {
-            let base = std::env::var("APPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("."));
-            base.join("DynamicRust").join("lyrics_cache")
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let base = std::env::var("HOME")
-                .map(|h| PathBuf::from(h).join("Library").join("Caches"))
-                .unwrap_or_else(|_| PathBuf::from("/tmp"));
-            base.join("Rustamic").join("lyrics_cache")
-        }
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-        {
-            let base = std::env::var("XDG_CACHE_HOME")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var("HOME")
-                        .ok()
-                        .map(|h| PathBuf::from(h).join(".cache"))
-                })
-                .unwrap_or_else(|| PathBuf::from("/tmp"));
-            base.join("rustamic").join("lyrics_cache")
-        }
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."));
+        base.join("DynamicRust").join("lyrics_cache")
     }
 
     fn new(dir: PathBuf, ttl_found: u64, ttl_none: u64) -> Self {
@@ -1581,25 +1271,27 @@ impl LyricsDiskCache {
 // Reuses one WinHTTP session + per-host HTTPS keep-alive connections across fallback queries
 // (eliminates redundant TCP/TLS handshakes while keeping ZERO third-party HTTP/TLS crates!).
 
-#[cfg(target_os = "windows")]
-struct WinHttpClient {
+pub(crate) struct WinHttpClient {
     session: *mut c_void,
     conns: HashMap<&'static str, *mut c_void>,
 }
 
-#[cfg(target_os = "windows")]
 impl WinHttpClient {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
+        Self::new_with_timeouts(3000, 4000)
+    }
+
+    pub(crate) fn new_with_timeouts(connect_ms: i32, recv_ms: i32) -> Self {
         let session = unsafe {
             let s = WinHttpOpen(
-                w!("Rustamic/1.1.0 (https://github.com/AndrewQng/DynamicRust)"),
+                w!("DynamicIslandWindows/1.6.1 (https://github.com/thanhlampro1012/Dynamic-Island-Windows)"),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 PCWSTR::null(),
                 PCWSTR::null(),
                 0,
             );
             if !s.is_null() {
-                let _ = WinHttpSetTimeouts(s, 3000, 3000, 3000, 4000);
+                let _ = WinHttpSetTimeouts(s, connect_ms, connect_ms, connect_ms, recv_ms);
             }
             s
         };
@@ -1638,7 +1330,7 @@ impl WinHttpClient {
     /// Performs a pooled native Win32 WinHTTP HTTPS GET with bounded retry on `429` (`Retry-After`)
     /// and `502..=504` transient upstream overloads.
     /// Returns `Ok((status_code, body))` on a clean HTTP response, or `Err(())` on network/timeout failure.
-    fn get(
+    pub(crate) fn get(
         &mut self,
         host: &'static str,
         path_and_query: &str,
@@ -1813,7 +1505,6 @@ impl WinHttpClient {
     }
 }
 
-#[cfg(target_os = "windows")]
 impl Drop for WinHttpClient {
     fn drop(&mut self) {
         unsafe {
@@ -1826,97 +1517,6 @@ impl Drop for WinHttpClient {
                 let _ = WinHttpCloseHandle(self.session);
             }
         }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-struct WinHttpClient;
-
-#[cfg(not(target_os = "windows"))]
-impl WinHttpClient {
-    fn new() -> Self {
-        Self
-    }
-
-    fn get(
-        &mut self,
-        host: &'static str,
-        path_and_query: &str,
-        extra_headers: &str,
-    ) -> Result<(u32, String), ()> {
-        self.request_method(host, false, path_and_query, extra_headers, &[])
-    }
-
-    fn post(
-        &mut self,
-        host: &'static str,
-        path_and_query: &str,
-        extra_headers: &str,
-        body: &[u8],
-    ) -> Result<(u32, String), ()> {
-        self.request_method(host, true, path_and_query, extra_headers, body)
-    }
-
-    fn request_method(
-        &mut self,
-        host: &'static str,
-        is_post: bool,
-        path_and_query: &str,
-        extra_headers: &str,
-        req_body: &[u8],
-    ) -> Result<(u32, String), ()> {
-        let url = format!("https://{host}{path_and_query}");
-        for attempt in 0..3 {
-            let mut cmd = std::process::Command::new("curl");
-            cmd.args([
-                "-sS",
-                "--compressed",
-                "--connect-timeout",
-                "3",
-                "--max-time",
-                "5",
-                "--max-filesize",
-                "786432",
-                "-A",
-                "Rustamic/1.5 (https://github.com/AndrewQng/DynamicRust)",
-                "-w",
-                "\n%{http_code}",
-            ]);
-            if is_post {
-                cmd.arg("-X").arg("POST");
-                if let Ok(body_str) = std::str::from_utf8(req_body) {
-                    cmd.arg("--data-raw").arg(body_str);
-                }
-            }
-            for line in extra_headers.lines() {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    cmd.arg("-H").arg(trimmed);
-                }
-            }
-            cmd.arg(&url);
-            let output = match cmd.output() {
-                Ok(out) if out.status.success() => out,
-                _ => {
-                    if attempt >= 1 {
-                        return Err(());
-                    }
-                    continue;
-                }
-            };
-            let raw = String::from_utf8_lossy(&output.stdout);
-            let Some((body, code_str)) = raw.rsplit_once('\n') else {
-                return Err(());
-            };
-            let status: u32 = code_str.trim().parse().unwrap_or(0);
-            let retryable = status == 429 || matches!(status, 502..=504);
-            if retryable && attempt < 2 {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                continue;
-            }
-            return Ok((status, body.to_string()));
-        }
-        Err(())
     }
 }
 
@@ -3151,73 +2751,11 @@ fn fetch_synced_lyrics_raw(
         }
     }
 
-    if cancelled() {
-        return FetchOutcome { lines: Vec::new(), duration_secs: None, clean: false };
-    }
-
-    // 7. NetEase Cloud Music fallback (C-pop, J-pop, K-pop, V-pop, anime OSTs).
-    if duration_secs >= 15.0 && !clean_artist.is_empty() {
-        let (lines, ok) = fetch_netease_lyrics(http, &clean_title, &clean_artist, duration_secs);
-        all_ok &= ok;
-        if !lines.is_empty() {
-            return FetchOutcome {
-                lines,
-                duration_secs: Some(duration_secs),
-                clean: true,
-            };
-        }
-    }
-
     FetchOutcome {
         lines: Vec::new(),
         duration_secs: None,
         clean: all_ok,
     }
-}
-
-fn fetch_netease_lyrics(
-    http: &mut WinHttpClient,
-    title: &str,
-    artist: &str,
-    duration_secs: f64,
-) -> (Vec<LyricLine>, bool) {
-    let base = netease_base_title(title);
-    let search_title = base.as_deref().unwrap_or(title);
-    let query = format!("{search_title} {artist}");
-    let search_path = format!(
-        "/api/cloudsearch/pc?s={}&type=1&limit=10",
-        url_encode_component(&query)
-    );
-    let headers = "Accept: application/json\r\nReferer: https://music.163.com\r\n";
-    let Ok((status, body)) = http.get("music.163.com", &search_path, headers) else {
-        return (Vec::new(), false);
-    };
-    if status != 200 {
-        return (Vec::new(), status == 404);
-    }
-    let Ok(found) = serde_json::from_str::<Value>(&body) else {
-        return (Vec::new(), true);
-    };
-    let duration_ms = (duration_secs * 1000.0).round().max(0.0) as u64;
-    let ids = netease_matches(&found["result"]["songs"], title, artist, duration_ms);
-    let mut all_ok = true;
-    // Try best match first; if it lacks synced lyrics, try up to 1 alternate release of the same recording
-    for id in ids.into_iter().take(2) {
-        let lyr_path = format!("/api/song/lyric/v1?id={id}&lv=-1&tv=-1&rv=-1&yv=-1");
-        match http.get("music.163.com", &lyr_path, headers) {
-            Ok((200, lyr_body)) => {
-                if let Ok(val) = serde_json::from_str::<Value>(&lyr_body) {
-                    let lines = extract_netease_lyrics(&val, duration_secs);
-                    if !lines.is_empty() {
-                        return (lines, true);
-                    }
-                }
-            }
-            Ok((404, _)) => {}
-            _ => all_ok = false,
-        }
-    }
-    (Vec::new(), all_ok)
 }
 
 fn fetch_search_records(
@@ -3305,7 +2843,6 @@ fn pick_best_from_search(
     (lines, dur, true)
 }
 
-#[cfg(target_os = "windows")]
 pub fn start_lyrics_service(hwnd_raw: isize, msg_id: u32) -> LyricsController {
     start_lyrics_service_inner(Arc::new(move || unsafe {
         let _ = PostMessageW(
@@ -3315,11 +2852,6 @@ pub fn start_lyrics_service(hwnd_raw: isize, msg_id: u32) -> LyricsController {
             LPARAM(0),
         );
     }))
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn start_lyrics_service(wake: Arc<dyn Fn() + Send + Sync>) -> LyricsController {
-    start_lyrics_service_inner(wake)
 }
 
 fn start_lyrics_service_inner(wake_ui: Arc<dyn Fn() + Send + Sync>) -> LyricsController {
@@ -3525,7 +3057,6 @@ fn start_lyrics_service_inner(wake_ui: Arc<dyn Fn() + Send + Sync>) -> LyricsCon
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn test_parse_lrc_vietnamese_and_multi_timestamp() {
@@ -3715,42 +3246,6 @@ mod tests {
         .expect("should retime from consensus original");
         assert!((retimed[0].time_secs - 12.0).abs() < 0.05);
         assert!((retimed[1].time_secs - 24.0).abs() < 0.05);
-    }
-
-    #[test]
-    fn test_netease_matching_and_yrc_parsing() {
-        let found = json!([
-            {"name": "孤勇者", "ar": [{"name": "陈奕迅", "alias": ["Eason Chan"]}], "dt": 256000, "id": 1},
-            {"name": "孤勇者 (Live)", "ar": [{"name": "陈奕迅", "alias": ["Eason Chan"]}], "dt": 257000, "id": 2}
-        ]);
-        assert_eq!(
-            netease_base_title("孤勇者 - Warrior of the Darkness").as_deref(),
-            Some("孤勇者")
-        );
-        assert_eq!(
-            netease_matches(&found, "孤勇者 - Warrior of the Darkness", "Eason Chan", 256000),
-            vec![1]
-        );
-        assert_eq!(
-            netease_matches(&found, "孤勇者", "Someone Else", 258500),
-            Vec::<u64>::new()
-        );
-
-        let yrc = "\
-{\"t\":0,\"c\":[{\"tx\":\"作词: \"},{\"tx\":\"Writer\"}]}
-[1000,2000](1000,800,0)Hello (1800,1200,0)world
-[12000,1500](12000,1500,0)Again
-";
-        let lines = parse_yrc(yrc, Some(20.0));
-        // 1s..3s "Hello world", 3s..12s (9s > 5s gap -> empty clear at 3.0s!), 12s..13.5s "Again", 13.5s..20s (6.5s > 5s -> clear at 13.5s!)
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0].text, "Hello world");
-        assert!((lines[0].time_secs - 1.0).abs() < 0.01);
-        assert_eq!(lines[1].text, "");
-        assert!((lines[1].time_secs - 3.0).abs() < 0.01);
-        assert_eq!(lines[2].text, "Again");
-        assert_eq!(lines[3].text, "");
-        assert!((lines[3].time_secs - 13.5).abs() < 0.01);
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use crate::audio::{AudioDevice, VolumeState};
+use crate::clipboard::{ClipPreview, ClipboardHistory};
 use crate::config::AppConfig;
 use crate::i18n::{self, Lang};
+use crate::live_activity::{parse_quick_timer, LiveActivity};
 use crate::lyrics::{LyricStatus, TrackLyrics};
 use crate::media::{MediaCommand, MediaInfo};
 use crate::notifications::NotifBanner;
@@ -34,7 +36,6 @@ pub enum StudioTab {
     Island,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub enum SystemHudKind {
     CapsLock(bool),
@@ -43,11 +44,21 @@ pub enum SystemHudKind {
     DeviceConnected(String),
     DeviceDisconnected(String),
     FocusComplete,
+    MicMute(bool),
+    QuickNoteSaved,
+    QuickTimerStarted(String),
+    ClipCopied,
+    ClipColor { hex: String, r: u8, g: u8, b: u8 },
+    ClipMath { expr: String, result: String },
+    ClipTranslate { translated: String },
+    DownloadDone(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ExpandedPanel {
     Media,
+    Clipboard,
+    Quick,
     Focus,
     Shelf,
     Perf,
@@ -55,7 +66,6 @@ pub enum ExpandedPanel {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FieldId {
-    TargetFps,
     AnimSpeed,
     LyricsTransSpeed,
     LyricsOffset,
@@ -69,6 +79,7 @@ pub enum FieldId {
     AutoCollapse,
     NotifDuration,
     IslandScale,
+    QuickCapture,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,13 +115,8 @@ pub enum WidgetAction {
     CloseStudio,
     CollapseAll,
     SelectTab(StudioTab),
-    TrimRam,
     ResetConfig,
-    SetTargetFpsAuto,
-    SetMemoryMode(&'static str),
-    ToggleUncap,
     ToggleReduceMotion,
-    ToggleShowFps,
     SetFontSharpness(&'static str),
     SetFontFamily(&'static str),
     SetGlassPreset(&'static str),
@@ -157,6 +163,18 @@ pub enum WidgetAction {
     ToggleGhostMode,
     ToggleStartWithWindows,
     SetLanguage(&'static str),
+    ToggleMicMute,
+    CopyClipText(String),
+    TogglePinClip(String),
+    ClearClipRecent,
+    ToggleDnd,
+    TriggerScreenshot,
+    OpenBluetooth,
+    SubmitQuickCapture,
+    OpenNotesFile,
+    ToggleClipPreview,
+    ToggleLiveActivities,
+    CopyHudText(String),
     FocusField(FieldId),
     DragSlider {
         id: SliderId,
@@ -192,10 +210,18 @@ pub enum UiEffect {
     StartFileDragOut(String),
     TrimRam,
     ResetConfig,
+    ToggleMicMute,
+    CopyClipText(String),
+    TriggerScreenshot,
+    OpenBluetooth,
+    SaveQuickNote(String),
+    OpenNotesFile,
 }
 
 #[derive(Default)]
 struct IdleTextMetrics {
+    live_str: Option<String>,
+    live_w: f32,
     focus_str: Option<String>,
     focus_w: f32,
     clk_str: Option<String>,
@@ -257,6 +283,14 @@ pub struct UiState {
     pub ctrl_passthrough: bool,
     pub system_hud: Option<(SystemHudKind, Instant)>,
     pub expanded_panel: ExpandedPanel,
+    pub mic_muted: bool,
+    pub clipboard_history: ClipboardHistory,
+    pub live_download: Option<LiveActivity>,
+    pub quick_timer_total: u32,
+    pub quick_timer_rem: u32,
+    pub quick_timer_running: bool,
+    pub quick_timer_label: String,
+    pub quick_timer_last_tick: Instant,
     pub focus_total_secs: u32,
     pub focus_rem_secs: u32,
     pub focus_running: bool,
@@ -340,11 +374,12 @@ pub struct UiState {
 }
 
 const ACCENT_PALETTE: [&str; 8] = [
-    "#38bdf8", "#60a5fa", "#a78bfa", "#f472b6", "#34d399", "#fb923c", "#facc15", "#ffffff",
+    "#539bf5", "#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fb923c", "#facc15", "#cdd9e5",
 ];
 
 impl UiState {
     pub fn new(config: AppConfig, hardware: HardwareProfile) -> Self {
+        let pinned_clips = config.pinned_clips.clone();
         let mut s = Self {
             config,
             hardware,
@@ -381,6 +416,14 @@ impl UiState {
             ctrl_passthrough: false,
             system_hud: None,
             expanded_panel: ExpandedPanel::Media,
+            mic_muted: false,
+            clipboard_history: ClipboardHistory::with_pinned(pinned_clips),
+            live_download: None,
+            quick_timer_total: 0,
+            quick_timer_rem: 0,
+            quick_timer_running: false,
+            quick_timer_label: String::new(),
+            quick_timer_last_tick: Instant::now(),
             focus_total_secs: 25 * 60,
             focus_rem_secs: 25 * 60,
             focus_running: false,
@@ -633,16 +676,32 @@ impl UiState {
     }
 
     pub fn on_system_hud(&mut self, kind: SystemHudKind) {
-        if !self.config.show_system_huds && !matches!(kind, SystemHudKind::FocusComplete) {
+        let is_optional_sys_hud = matches!(
+            kind,
+            SystemHudKind::CapsLock(_)
+                | SystemHudKind::NumLock(_)
+                | SystemHudKind::Brightness(_)
+                | SystemHudKind::DeviceConnected(_)
+                | SystemHudKind::DeviceDisconnected(_)
+        );
+        if !self.config.show_system_huds && is_optional_sys_hud {
             return;
         }
         let dur_ms = match kind {
+            SystemHudKind::ClipColor { .. }
+            | SystemHudKind::ClipMath { .. }
+            | SystemHudKind::ClipTranslate { .. } => 3800,
             SystemHudKind::FocusComplete
             | SystemHudKind::DeviceConnected(_)
-            | SystemHudKind::DeviceDisconnected(_) => 2400,
+            | SystemHudKind::DeviceDisconnected(_)
+            | SystemHudKind::DownloadDone(_)
+            | SystemHudKind::QuickTimerStarted(_) => 2400,
             SystemHudKind::CapsLock(_)
             | SystemHudKind::NumLock(_)
-            | SystemHudKind::Brightness(_) => 1500,
+            | SystemHudKind::Brightness(_)
+            | SystemHudKind::MicMute(_)
+            | SystemHudKind::QuickNoteSaved
+            | SystemHudKind::ClipCopied => 1600,
         };
         self.system_hud = Some((
             kind,
@@ -651,7 +710,34 @@ impl UiState {
         self.dirty = true;
     }
 
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn open_quick_capture(&mut self) {
+        self.expanded = true;
+        self.settings_open = false;
+        self.audio_picker_open = false;
+        self.expanded_panel = ExpandedPanel::Quick;
+        self.focused_field = Some(FieldId::QuickCapture);
+        self.edit_buffer.clear();
+        self.collapse_at = None;
+        self.dirty = true;
+    }
+
+    pub fn on_clipboard_preview(&mut self, preview: ClipPreview) {
+        if !self.config.show_clipboard_preview {
+            return;
+        }
+        match preview {
+            ClipPreview::Color { hex, r, g, b } => {
+                self.on_system_hud(SystemHudKind::ClipColor { hex, r, g, b });
+            }
+            ClipPreview::Math { expr, result } => {
+                self.on_system_hud(SystemHudKind::ClipMath { expr, result });
+            }
+            ClipPreview::Translate { translated, .. } => {
+                self.on_system_hud(SystemHudKind::ClipTranslate { translated });
+            }
+        }
+    }
+
     pub fn on_files_dropped(&mut self, paths: Vec<String>) -> Vec<UiEffect> {
         let mut valid_count = 0usize;
         let mut changed = false;
@@ -791,7 +877,7 @@ impl UiState {
     }
 
     pub fn on_notification(&mut self, banner: NotifBanner) {
-        if !self.config.show_notifications {
+        if !self.config.show_notifications || self.config.dnd_mode {
             return;
         }
         let dur_ms = self.config.notif_duration_ms.clamp(2000, 15000) as u64;
@@ -954,6 +1040,16 @@ impl UiState {
             let w = (444.0 * scale).min(CANVAS_W - 16.0);
             let h = match self.expanded_panel {
                 ExpandedPanel::Focus | ExpandedPanel::Perf => 186.0 * scale,
+                ExpandedPanel::Quick => 204.0 * scale,
+                ExpandedPanel::Clipboard => {
+                    let count = self.clipboard_history.all_items().len();
+                    if count == 0 {
+                        164.0 * scale
+                    } else {
+                        let rows = count.clamp(1, 5) as f32;
+                        (112.0 + rows * 34.0).max(162.0) * scale
+                    }
+                }
                 ExpandedPanel::Shelf => {
                     if self.config.pinned_files.is_empty() {
                         164.0 * scale
@@ -986,8 +1082,18 @@ impl UiState {
                 23.0 * scale,
             )
         } else if self.show_system_hud() {
+            let wide_hud = matches!(
+                self.system_hud.as_ref().map(|(k, _)| k),
+                Some(
+                    SystemHudKind::ClipMath { .. }
+                        | SystemHudKind::ClipTranslate { .. }
+                        | SystemHudKind::ClipColor { .. }
+                        | SystemHudKind::DownloadDone(_)
+                )
+            );
+            let w = if wide_hud { 340.0 } else { 276.0 };
             (
-                (276.0 * scale).min(CANVAS_W - 16.0),
+                (w * scale).min(CANVAS_W - 16.0),
                 (44.0 * scale).min(CANVAS_H - 16.0),
                 22.0 * scale,
             )
@@ -1166,6 +1272,11 @@ impl UiState {
         consider(self.system_hud.as_ref().map(|(_, t)| *t));
         if self.focus_running {
             consider(Some(self.focus_last_tick + std::time::Duration::from_secs(1)));
+        }
+        if self.quick_timer_running {
+            consider(Some(
+                self.quick_timer_last_tick + std::time::Duration::from_secs(1),
+            ));
         }
         if !self.hovered {
             consider(self.notif_until);
@@ -1406,6 +1517,22 @@ impl UiState {
             }
         }
 
+        // Instant Quick Timer countdown (event-driven 1Hz tick)
+        if self.quick_timer_running {
+            let elapsed_secs = now.duration_since(self.quick_timer_last_tick).as_secs() as u32;
+            if elapsed_secs >= 1 {
+                self.quick_timer_last_tick += std::time::Duration::from_secs(elapsed_secs as u64);
+                self.quick_timer_rem = self.quick_timer_rem.saturating_sub(elapsed_secs);
+                self.dirty = true;
+                if self.quick_timer_rem == 0 {
+                    self.quick_timer_running = false;
+                    self.quick_timer_total = 0;
+                    self.quick_timer_label.clear();
+                    self.on_system_hud(SystemHudKind::FocusComplete);
+                }
+            }
+        }
+
         // Notification banner auto-dismiss (pauses while hovered so user can read/click!)
         if let Some(until) = self.notif_until {
             if !self.hovered && now >= until {
@@ -1553,8 +1680,11 @@ impl UiState {
         self.hovered = false;
         self.hover_open_at = None;
 
-        // While Settings Studio is open, NEVER auto-collapse on cursor leave!
-        if self.settings_open || self.active_slider.is_some() {
+        // While Settings Studio or Quick Capture input is active, NEVER auto-collapse on cursor leave!
+        if self.settings_open
+            || self.active_slider.is_some()
+            || self.focused_field == Some(FieldId::QuickCapture)
+        {
             return;
         }
 
@@ -1778,26 +1908,9 @@ impl UiState {
                     self.studio_tab = tab;
                     self.scroll_y = 0.0;
                 }
-                WidgetAction::TrimRam => effects.push(UiEffect::TrimRam),
                 WidgetAction::ResetConfig => effects.push(UiEffect::ResetConfig),
-                WidgetAction::SetTargetFpsAuto => {
-                    self.config.target_fps = 0;
-                    effects.push(UiEffect::SaveConfig);
-                }
-                WidgetAction::SetMemoryMode(m) => {
-                    self.config.memory_mode = m.to_string();
-                    effects.push(UiEffect::SaveConfig);
-                }
-                WidgetAction::ToggleUncap => {
-                    self.config.uncap_fps = !self.config.uncap_fps;
-                    effects.push(UiEffect::SaveConfig);
-                }
                 WidgetAction::ToggleReduceMotion => {
                     self.config.reduce_motion = !self.config.reduce_motion;
-                    effects.push(UiEffect::SaveConfig);
-                }
-                WidgetAction::ToggleShowFps => {
-                    self.config.show_fps_overlay = !self.config.show_fps_overlay;
                     effects.push(UiEffect::SaveConfig);
                 }
                 WidgetAction::SetFontSharpness(m) => {
@@ -2046,6 +2159,62 @@ impl UiState {
                     self.config.language = code.to_string();
                     effects.push(UiEffect::SaveConfig);
                 }
+                WidgetAction::ToggleMicMute => {
+                    effects.push(UiEffect::ToggleMicMute);
+                }
+                WidgetAction::CopyClipText(text) => {
+                    effects.push(UiEffect::CopyClipText(text));
+                    self.on_system_hud(SystemHudKind::ClipCopied);
+                }
+                WidgetAction::TogglePinClip(text) => {
+                    self.clipboard_history.toggle_pin(&text);
+                    self.config.pinned_clips = self.clipboard_history.pinned.clone();
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::ClearClipRecent => {
+                    self.clipboard_history.clear_recent();
+                }
+                WidgetAction::ToggleDnd => {
+                    self.config.dnd_mode = !self.config.dnd_mode;
+                    if self.config.dnd_mode {
+                        self.active_notif = None;
+                        self.notif_until = None;
+                    }
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::TriggerScreenshot => {
+                    self.expanded = false;
+                    self.settings_open = false;
+                    self.focused_field = None;
+                    effects.push(UiEffect::SetFocusable(false));
+                    effects.push(UiEffect::TriggerScreenshot);
+                }
+                WidgetAction::OpenBluetooth => {
+                    effects.push(UiEffect::OpenBluetooth);
+                }
+                WidgetAction::SubmitQuickCapture => {
+                    if self.focused_field != Some(FieldId::QuickCapture) {
+                        self.focused_field = Some(FieldId::QuickCapture);
+                    }
+                    self.commit_focused_field(&mut effects);
+                    effects.push(UiEffect::SetFocusable(false));
+                }
+                WidgetAction::OpenNotesFile => {
+                    effects.push(UiEffect::OpenNotesFile);
+                }
+                WidgetAction::ToggleClipPreview => {
+                    self.config.show_clipboard_preview = !self.config.show_clipboard_preview;
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::ToggleLiveActivities => {
+                    self.config.show_live_activities = !self.config.show_live_activities;
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::CopyHudText(text) => {
+                    self.system_hud = None;
+                    effects.push(UiEffect::CopyClipText(text));
+                    self.on_system_hud(SystemHudKind::ClipCopied);
+                }
                 WidgetAction::FocusField(field) => {
                     self.focused_field = Some(field);
                     self.edit_buffer = self.read_field_text(field);
@@ -2128,16 +2297,20 @@ impl UiState {
                 let step = if delta > 0 { 4 } else { -4 };
                 effects.push(UiEffect::AdjustVolume(step));
             } else if delta != 0 {
-                // Scroll wheel cycles expanded Island pages cleanly: Media <-> Focus <-> Shelf <-> Perf!
+                // Scroll wheel cycles expanded Island pages cleanly: Media -> Clipboard -> Quick -> Focus -> Shelf -> Perf
                 self.expanded_panel = match (self.expanded_panel, delta < 0) {
-                    (ExpandedPanel::Media, true) => ExpandedPanel::Focus,
+                    (ExpandedPanel::Media, true) => ExpandedPanel::Clipboard,
+                    (ExpandedPanel::Clipboard, true) => ExpandedPanel::Quick,
+                    (ExpandedPanel::Quick, true) => ExpandedPanel::Focus,
                     (ExpandedPanel::Focus, true) => ExpandedPanel::Shelf,
                     (ExpandedPanel::Shelf, true) => ExpandedPanel::Perf,
                     (ExpandedPanel::Perf, true) => ExpandedPanel::Media,
                     (ExpandedPanel::Media, false) => ExpandedPanel::Perf,
                     (ExpandedPanel::Perf, false) => ExpandedPanel::Shelf,
                     (ExpandedPanel::Shelf, false) => ExpandedPanel::Focus,
-                    (ExpandedPanel::Focus, false) => ExpandedPanel::Media,
+                    (ExpandedPanel::Focus, false) => ExpandedPanel::Quick,
+                    (ExpandedPanel::Quick, false) => ExpandedPanel::Clipboard,
+                    (ExpandedPanel::Clipboard, false) => ExpandedPanel::Media,
                 };
                 self.dirty = true;
             }
@@ -2174,6 +2347,7 @@ impl UiState {
             return effects;
         }
         let allowed = match field {
+            FieldId::QuickCapture => !ch.is_control() && self.edit_buffer.chars().count() < 160,
             FieldId::AnimSpeed | FieldId::LyricsTransSpeed => {
                 (ch.is_ascii_digit() || ch == '.') && self.edit_buffer.len() < 6
             }
@@ -2289,13 +2463,7 @@ impl UiState {
 
     fn read_field_text(&self, field: FieldId) -> String {
         match field {
-            FieldId::TargetFps => {
-                if self.config.target_fps == 0 {
-                    self.hardware.detected_refresh_hz.to_string()
-                } else {
-                    self.config.target_fps.to_string()
-                }
-            }
+            FieldId::QuickCapture => self.edit_buffer.clone(),
             FieldId::AnimSpeed => format!("{:.2}", self.config.animation_speed),
             FieldId::LyricsTransSpeed => format!("{:.2}", self.config.lyrics_transition_speed),
             FieldId::LyricsOffset => format!("{:.1}", self.config.lyrics_offset_secs),
@@ -2328,11 +2496,29 @@ impl UiState {
         let mut changed = true;
 
         match field {
-            FieldId::TargetFps => {
-                if let Ok(v) = raw.parse::<u32>() {
-                    self.config.target_fps = if v == 0 { 0 } else { v.clamp(30, 500) };
-                } else {
-                    changed = false;
+            FieldId::QuickCapture => {
+                changed = false;
+                if !raw.is_empty() {
+                    if let Some((secs, label)) = parse_quick_timer(&raw) {
+                        self.quick_timer_total = secs;
+                        self.quick_timer_rem = secs;
+                        self.quick_timer_running = true;
+                        self.quick_timer_label = label.clone();
+                        self.quick_timer_last_tick = Instant::now();
+                        self.edit_buffer.clear();
+                        let hud_label = if label.is_empty() {
+                            format!("{:02}:{:02}", secs / 60, secs % 60)
+                        } else {
+                            format!("{label} ({:02}:{:02})", secs / 60, secs % 60)
+                        };
+                        self.expanded = false;
+                        self.on_system_hud(SystemHudKind::QuickTimerStarted(hud_label));
+                    } else {
+                        self.edit_buffer.clear();
+                        effects.push(UiEffect::SaveQuickNote(raw));
+                        self.expanded = false;
+                        self.on_system_hud(SystemHudKind::QuickNoteSaved);
+                    }
                 }
             }
             FieldId::AnimSpeed => {
@@ -2492,12 +2678,17 @@ impl UiState {
                 self.config.show_privacy_dots.hash(&mut h);
                 self.stats.camera_active.hash(&mut h);
                 self.stats.mic_active.hash(&mut h);
+                self.mic_muted.hash(&mut h);
                 self.stats.battery_percent.hash(&mut h);
                 self.stats.cpu_percent.hash(&mut h);
                 self.stats.ram_percent.hash(&mut h);
                 self.live_fps.hash(&mut h);
                 self.focus_running.hash(&mut h);
                 (if self.focus_running { self.focus_rem_secs } else { 0 }).hash(&mut h);
+                self.config.show_live_activities.hash(&mut h);
+                self.quick_timer_running.hash(&mut h);
+                (if self.quick_timer_running { self.quick_timer_rem } else { 0 }).hash(&mut h);
+                self.live_download.as_ref().map(|d| (&d.title, &d.subtitle)).hash(&mut h);
                 (self.config.scale * 100.0).round().to_bits().hash(&mut h);
                 (self.config.font_scale * 100.0).round().to_bits().hash(&mut h);
                 self.config.font_family.hash(&mut h);
@@ -2547,6 +2738,7 @@ impl UiState {
         let fscale = self.config.font_scale.clamp(0.85, 1.35);
         let base_w = self.config.font_weight.clamp(400, 700);
 
+        r.github_dimmed = self.config.glass_preset == "github-dark-dimmed";
         r.begin_frame(&self.config.font_sharpness);
 
         let cx = self.capsule_rect.x;
@@ -3016,10 +3208,33 @@ impl UiState {
 
         let has_media = self.config.show_media_in_idle && self.media.has_session;
         let has_bat = self.config.show_battery && self.stats.has_battery;
-        let has_priv =
-            self.config.show_privacy_dots && (self.stats.camera_active || self.stats.mic_active);
+        let has_priv = self.config.show_privacy_dots
+            && (self.stats.camera_active || self.stats.mic_active || self.mic_muted);
         let has_focus = self.focus_running;
-        let has_right = has_focus
+        let live_str = if self.config.show_live_activities {
+            if self.quick_timer_running {
+                Some(format!(
+                    "\u{23F1} {:02}:{:02}",
+                    self.quick_timer_rem / 60,
+                    self.quick_timer_rem % 60
+                ))
+            } else {
+                self.live_download
+                    .as_ref()
+                    .map(|dl| format!("\u{2B07} {}", dl.subtitle))
+            }
+        } else {
+            None
+        };
+        let live_w = live_str
+            .as_ref()
+            .map(|t| {
+                let w = r.measure_text_width(t, &family, 11.2 * fscale, 700);
+                (w + 14.0 * s).clamp(52.0 * s, 116.0 * s).ceil()
+            })
+            .unwrap_or(0.0);
+        let has_right = live_w > 0.0
+            || has_focus
             || self.config.show_clock
             || has_bat
             || self.config.show_sys_stats
@@ -3122,7 +3337,8 @@ impl UiState {
             .unwrap_or(0.0);
 
         let priv_w = if has_priv {
-            let dots = (self.stats.camera_active as usize) + (self.stats.mic_active as usize);
+            let show_mic = self.stats.mic_active || self.mic_muted;
+            let dots = (self.stats.camera_active as usize) + (show_mic as usize);
             (dots as f32 * 8.0 * s + (dots.saturating_sub(1) as f32) * 4.0 * s).ceil()
         } else {
             0.0
@@ -3132,7 +3348,14 @@ impl UiState {
         let gap_md = (9.0 * s).round();
         let mut right_w = 0.0f32;
         let mut r_items = 0;
+        if live_w > 0.0 {
+            right_w += live_w;
+            r_items += 1;
+        }
         if focus_w > 0.0 {
+            if r_items > 0 {
+                right_w += gap_sm;
+            }
             right_w += focus_w;
             r_items += 1;
         }
@@ -3172,6 +3395,8 @@ impl UiState {
         }
 
         self.idle_metrics = IdleTextMetrics {
+            live_str,
+            live_w,
             focus_str,
             focus_w,
             clk_str,
@@ -3225,9 +3450,10 @@ impl UiState {
 
         let has_media = self.config.show_media_in_idle && self.media.has_session;
         let has_bat = self.config.show_battery && self.stats.has_battery;
-        let has_priv =
-            self.config.show_privacy_dots && (self.stats.camera_active || self.stats.mic_active);
-        let has_right = self.focus_running
+        let has_priv = self.config.show_privacy_dots
+            && (self.stats.camera_active || self.stats.mic_active || self.mic_muted);
+        let has_right = self.idle_metrics.live_w > 0.0
+            || self.focus_running
             || self.config.show_clock
             || has_bat
             || self.config.show_sys_stats
@@ -3751,8 +3977,44 @@ impl UiState {
         let right_total = self.idle_metrics.right_total;
         let m = &self.idle_metrics;
 
-        let draw_right_group = |r: &mut NativeRenderer, raw_rx: f32| {
+        let draw_right_group = |r: &mut NativeRenderer, raw_rx: f32| -> Option<(f32, f32)> {
             let mut rx = raw_rx.round();
+            let mut mic_dot_center: Option<(f32, f32)> = None;
+            if let Some(ref l_txt) = m.live_str {
+                let bh = (18.0 * s).min(pill_h - 8.0).max(14.0).round();
+                let by = (locked_mid_y - bh * 0.5).round();
+                r.fill_rounded_rect(
+                    rx,
+                    by,
+                    m.live_w,
+                    bh,
+                    bh * 0.5,
+                    accent.with_alpha(0.18 * idle_alpha),
+                );
+                r.draw_rounded_rect(
+                    rx,
+                    by,
+                    m.live_w,
+                    bh,
+                    bh * 0.5,
+                    1.0,
+                    accent.with_alpha(0.45 * idle_alpha),
+                );
+                r.draw_text(
+                    l_txt,
+                    rx,
+                    by,
+                    m.live_w,
+                    bh,
+                    family,
+                    10.8 * eff_fscale,
+                    700,
+                    accent.with_alpha(accent.a * idle_alpha),
+                    TextAlign::Center,
+                    crisp,
+                );
+                rx += m.live_w + gap_sm;
+            }
             if let Some(ref f_txt) = m.focus_str {
                 let bh = (18.0 * s).min(pill_h - 8.0).max(14.0).round();
                 let by = (locked_mid_y - bh * 0.5).round();
@@ -3876,10 +4138,40 @@ impl UiState {
                     r.fill_circle(dx, locked_mid_y, 3.1 * s, Rgba::u8(34, 197, 94, idle_alpha));
                     dx += (12.0 * s).round();
                 }
-                if self.stats.mic_active {
-                    r.fill_circle(dx, locked_mid_y, 5.2 * s, Rgba::u8(251, 146, 60, 0.28 * idle_alpha));
-                    r.fill_circle(dx, locked_mid_y, 3.1 * s, Rgba::u8(251, 146, 60, idle_alpha));
+                if self.stats.mic_active || self.mic_muted {
+                    if self.mic_muted {
+                        r.fill_circle(dx, locked_mid_y, 5.2 * s, Rgba::u8(244, 112, 103, 0.28 * idle_alpha));
+                        r.fill_circle(dx, locked_mid_y, 3.1 * s, Rgba::u8(244, 112, 103, idle_alpha));
+                        r.draw_line(
+                            dx - 4.0 * s,
+                            locked_mid_y + 4.0 * s,
+                            dx + 4.0 * s,
+                            locked_mid_y - 4.0 * s,
+                            1.4 * s,
+                            Rgba::u8(244, 112, 103, idle_alpha),
+                        );
+                    } else {
+                        r.fill_circle(dx, locked_mid_y, 5.2 * s, Rgba::u8(224, 130, 61, 0.28 * idle_alpha));
+                        r.fill_circle(dx, locked_mid_y, 3.1 * s, Rgba::u8(224, 130, 61, idle_alpha));
+                    }
+                    mic_dot_center = Some((dx, locked_mid_y));
                 }
+            }
+            mic_dot_center
+        };
+
+        let mut push_mic_hit = |center: Option<(f32, f32)>| {
+            if let Some((mx, my)) = center {
+                let hit_sz = 18.0 * s;
+                self.widgets.push(HitItem {
+                    rect: RectF {
+                        x: mx - hit_sz * 0.5,
+                        y: my - hit_sz * 0.5,
+                        w: hit_sz,
+                        h: hit_sz,
+                    },
+                    action: WidgetAction::ToggleMicMute,
+                });
             }
         };
 
@@ -3898,7 +4190,8 @@ impl UiState {
                 self.media.is_playing,
                 self.eq_phase,
             );
-            draw_right_group(r, start_x + left_w + group_gap);
+            let mic_c = draw_right_group(r, start_x + left_w + group_gap);
+            push_mic_hit(mic_c);
         } else if has_media {
             draw_media_group(
                 r,
@@ -3908,7 +4201,8 @@ impl UiState {
                 self.eq_phase,
             );
         } else if has_right {
-            draw_right_group(r, mid_x - right_total * 0.5);
+            let mic_c = draw_right_group(r, mid_x - right_total * 0.5);
+            push_mic_hit(mic_c);
         } else {
             let s_tr = i18n::tr(Lang::from_code(&self.config.language));
             r.draw_text(
@@ -4179,6 +4473,234 @@ impl UiState {
                     crisp,
                 );
             }
+            SystemHudKind::MicMute(muted) => {
+                let col = if *muted {
+                    Rgba::u8(244, 112, 103, 0.98)
+                } else {
+                    Rgba::u8(87, 171, 90, 0.98)
+                };
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                r.fill_circle(icon_x, mid_y, 4.0, col);
+                if *muted {
+                    r.draw_line(
+                        icon_x - 5.5,
+                        mid_y + 5.5,
+                        icon_x + 5.5,
+                        mid_y - 5.5,
+                        1.6,
+                        col,
+                    );
+                }
+                let txt = if *muted {
+                    tr.mic_muted_hud
+                } else {
+                    tr.mic_unmuted_hud
+                };
+                r.draw_text(
+                    txt,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    12.0 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+            }
+            SystemHudKind::QuickNoteSaved => {
+                let col = accent;
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                draw_check_icon(r, icon_x, mid_y, col);
+                r.draw_text(
+                    tr.note_saved_hud,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    12.0 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+            }
+            SystemHudKind::QuickTimerStarted(lbl) => {
+                let col = accent;
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                r.draw_circle(icon_x, mid_y, 5.2, 1.5, col);
+                let msg = format!("{}: {lbl}", tr.timer_started_hud);
+                r.draw_text(
+                    &msg,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    11.8 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+            }
+            SystemHudKind::ClipCopied => {
+                let col = Rgba::u8(87, 171, 90, 0.98);
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                draw_check_icon(r, icon_x, mid_y, col);
+                r.draw_text(
+                    tr.clip_copied,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    12.0 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+            }
+            SystemHudKind::DownloadDone(name) => {
+                let col = Rgba::u8(87, 171, 90, 0.98);
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                draw_check_icon(r, icon_x, mid_y, col);
+                let msg = format!("{}: {name}", tr.download_done_hud);
+                r.draw_text(
+                    &msg,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    11.8 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+            }
+            SystemHudKind::ClipColor {
+                hex,
+                r: cr_u8,
+                g: cg_u8,
+                b: cb_u8,
+            } => {
+                let swatch = Rgba::u8(*cr_u8, *cg_u8, *cb_u8, 1.0);
+                r.fill_rounded_rect(icon_x - 9.0, mid_y - 9.0, 18.0, 18.0, 5.0, swatch);
+                r.draw_rounded_rect(
+                    icon_x - 9.0,
+                    mid_y - 9.0,
+                    18.0,
+                    18.0,
+                    5.0,
+                    1.2,
+                    Rgba::u8(205, 217, 229, 0.7),
+                );
+                let txt = format!("{hex}  ·  rgb({cr_u8}, {cg_u8}, {cb_u8})");
+                r.draw_text(
+                    &txt,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    11.8 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+                self.widgets.push(HitItem {
+                    rect: RectF { x: cx, y: cy, w: cw, h: ch },
+                    action: WidgetAction::CopyHudText(format!("rgb({cr_u8}, {cg_u8}, {cb_u8})")),
+                });
+            }
+            SystemHudKind::ClipMath { expr, result } => {
+                r.fill_rounded_rect(
+                    icon_x - 9.0,
+                    mid_y - 9.0,
+                    18.0,
+                    18.0,
+                    5.0,
+                    accent.with_alpha(0.24),
+                );
+                r.draw_text(
+                    "=",
+                    icon_x - 9.0,
+                    mid_y - 9.0,
+                    18.0,
+                    18.0,
+                    family,
+                    12.0 * fscale,
+                    700,
+                    accent,
+                    TextAlign::Center,
+                    crisp,
+                );
+                let txt = format!("{expr} = {result}");
+                r.draw_text(
+                    &txt,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    12.0 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+                self.widgets.push(HitItem {
+                    rect: RectF { x: cx, y: cy, w: cw, h: ch },
+                    action: WidgetAction::CopyHudText(result.clone()),
+                });
+            }
+            SystemHudKind::ClipTranslate { translated } => {
+                r.fill_rounded_rect(
+                    icon_x - 9.0,
+                    mid_y - 9.0,
+                    18.0,
+                    18.0,
+                    5.0,
+                    accent.with_alpha(0.24),
+                );
+                r.draw_text(
+                    "VI",
+                    icon_x - 9.0,
+                    mid_y - 9.0,
+                    18.0,
+                    18.0,
+                    family,
+                    9.5 * fscale,
+                    700,
+                    accent,
+                    TextAlign::Center,
+                    crisp,
+                );
+                r.draw_text(
+                    translated,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    11.8 * fscale,
+                    600,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
+                self.widgets.push(HitItem {
+                    rect: RectF { x: cx, y: cy, w: cw, h: ch },
+                    action: WidgetAction::CopyHudText(translated.clone()),
+                });
+            }
         }
     }
 
@@ -4255,7 +4777,6 @@ impl UiState {
 
         let now_lbl = match lang {
             Lang::Vi => "vừa xong",
-            Lang::Zh => "刚刚",
             Lang::En => "now",
         };
         let header_txt = format!("{}  \u{00B7}  {}", notif.app_name.to_uppercase(), now_lbl);
@@ -4276,7 +4797,6 @@ impl UiState {
         let (line1, line2) = if notif.unread_count > 0 {
             let msg = match lang {
                 Lang::Vi => format!("{} thông báo mới", notif.unread_count),
-                Lang::Zh => format!("{} 条新通知", notif.unread_count),
                 Lang::En => {
                     if notif.unread_count == 1 {
                         "1 new notification".to_string()
@@ -4472,41 +4992,458 @@ impl UiState {
             action: WidgetAction::OpenStudio,
         });
 
-        // Vertical 4-dot page rail on the right edge (matches vertical scroll wheel direction!)
+        // Vertical 6-dot page rail on the right edge (matches vertical scroll wheel direction!)
         let draw_page_dots = |r: &mut NativeRenderer,
                               widgets: &mut Vec<HitItem>,
                               active_panel: ExpandedPanel| {
             let dot_x = cx + cw - 9.5 * s;
             let panels = [
                 ExpandedPanel::Media,
+                ExpandedPanel::Clipboard,
+                ExpandedPanel::Quick,
                 ExpandedPanel::Focus,
                 ExpandedPanel::Shelf,
                 ExpandedPanel::Perf,
             ];
-            let spacing = 12.5;
+            let spacing = 11.5;
             let total_h = (panels.len() as f32 - 1.0) * spacing;
             let start_y = cy + (ch - total_h) * 0.5;
             for (i, panel) in panels.iter().enumerate() {
                 let dy = start_y + i as f32 * spacing;
                 let is_cur = *panel == active_panel;
                 if is_cur {
-                    r.fill_rounded_rect(dot_x - 1.9, dy - 5.5, 3.8, 11.0, 1.9, accent);
+                    r.fill_rounded_rect(dot_x - 1.9, dy - 5.0, 3.8, 10.0, 1.9, accent);
                 } else {
-                    r.fill_circle(dot_x, dy, 2.2, Rgba::new(1.0, 1.0, 1.0, 0.34));
+                    r.fill_circle(dot_x, dy, 2.1, Rgba::new(1.0, 1.0, 1.0, 0.34));
                 }
                 widgets.push(HitItem {
                     rect: RectF {
                         x: dot_x - 6.5,
-                        y: dy - 6.0,
+                        y: dy - 5.5,
                         w: 13.0,
-                        h: 12.0,
+                        h: 11.0,
                     },
                     action: WidgetAction::SelectExpandedPanel(*panel),
                 });
             }
         };
 
-        // Alternate expanded pages (scrolled vertically via mouse wheel): Focus, Shelf, System Monitor!
+        if self.expanded_panel == ExpandedPanel::Clipboard {
+            let hdr_txt = tr.panel_clipboard.to_uppercase();
+            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
+                .clamp(74.0, 190.0);
+            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
+            r.draw_text(
+                &hdr_txt,
+                art_x,
+                art_y + 2.0,
+                hdr_w,
+                20.0,
+                family,
+                10.0 * fscale,
+                700,
+                accent,
+                TextAlign::Center,
+                crisp,
+            );
+            if !self.clipboard_history.recent.is_empty() {
+                let clr_rect = RectF {
+                    x: art_x + hdr_w + 8.0,
+                    y: art_y + 2.0,
+                    w: 52.0,
+                    h: 20.0,
+                };
+                let clr_hov = clr_rect.contains(self.mouse_x, self.mouse_y);
+                r.draw_glass_pill_btn(
+                    clr_rect.x,
+                    clr_rect.y,
+                    clr_rect.w,
+                    clr_rect.h,
+                    10.0,
+                    clr_hov,
+                    false,
+                    accent,
+                );
+                r.draw_text(
+                    tr.clip_clear,
+                    clr_rect.x,
+                    clr_rect.y,
+                    clr_rect.w,
+                    clr_rect.h,
+                    family,
+                    10.0 * fscale,
+                    600,
+                    Rgba::u8(205, 217, 229, 0.90),
+                    TextAlign::Center,
+                    crisp,
+                );
+                self.widgets.push(HitItem {
+                    rect: clr_rect,
+                    action: WidgetAction::ClearClipRecent,
+                });
+            }
+
+            let panel_x = cx + pad_x;
+            let panel_y = cy + 48.0 * s;
+            let panel_w = (cw - pad_x - pad_r).max(120.0);
+            let panel_h = (ch - 62.0 * s).max(96.0);
+            r.draw_liquid_glass_panel(
+                panel_x,
+                panel_y,
+                panel_w,
+                panel_h,
+                16.0 * s,
+                neutral_glass,
+                self.config.specular_intensity,
+            );
+
+            let items = self.clipboard_history.all_items();
+            if items.is_empty() {
+                r.draw_text(
+                    tr.clip_empty,
+                    panel_x + 16.0,
+                    panel_y + 8.0,
+                    panel_w - 32.0,
+                    panel_h - 16.0,
+                    family,
+                    12.0 * fscale,
+                    base_w,
+                    Rgba::u8(118, 131, 144, 0.95),
+                    TextAlign::Center,
+                    crisp,
+                );
+            } else {
+                let mut ry = panel_y + 10.0;
+                let row_h = 28.0;
+                for (text, is_pinned) in items.into_iter().take(5) {
+                    let row_rect = RectF {
+                        x: panel_x + 10.0,
+                        y: ry,
+                        w: panel_w - 20.0,
+                        h: row_h,
+                    };
+                    let pin_w = 54.0;
+                    let copy_rect = RectF {
+                        x: row_rect.x,
+                        y: row_rect.y,
+                        w: (row_rect.w - pin_w - 6.0).max(40.0),
+                        h: row_h,
+                    };
+                    let pin_rect = RectF {
+                        x: row_rect.x + row_rect.w - pin_w,
+                        y: row_rect.y + 3.0,
+                        w: pin_w,
+                        h: row_h - 6.0,
+                    };
+                    let copy_hov = copy_rect.contains(self.mouse_x, self.mouse_y);
+                    r.fill_rounded_rect(
+                        row_rect.x,
+                        row_rect.y,
+                        row_rect.w,
+                        row_rect.h,
+                        9.0,
+                        if is_pinned {
+                            accent.with_alpha(if copy_hov { 0.22 } else { 0.14 })
+                        } else {
+                            Rgba::new(1.0, 1.0, 1.0, if copy_hov { 0.14 } else { 0.07 })
+                        },
+                    );
+                    let single_line: String = text
+                        .replace(['\r', '\n'], " ")
+                        .chars()
+                        .take(56)
+                        .collect();
+                    r.draw_text(
+                        &single_line,
+                        copy_rect.x + 10.0,
+                        copy_rect.y,
+                        (copy_rect.w - 14.0).max(20.0),
+                        row_h,
+                        family,
+                        11.5 * fscale,
+                        if is_pinned { 600 } else { base_w },
+                        Rgba::u8(205, 217, 229, 0.96),
+                        TextAlign::Left,
+                        crisp,
+                    );
+                    self.widgets.push(HitItem {
+                        rect: copy_rect,
+                        action: WidgetAction::CopyClipText(text.clone()),
+                    });
+
+                    let pin_hov = pin_rect.contains(self.mouse_x, self.mouse_y);
+                    r.draw_glass_pill_btn(
+                        pin_rect.x,
+                        pin_rect.y,
+                        pin_rect.w,
+                        pin_rect.h,
+                        9.0,
+                        pin_hov,
+                        is_pinned,
+                        accent,
+                    );
+                    r.draw_text(
+                        if is_pinned { tr.clip_unpin } else { tr.clip_pin },
+                        pin_rect.x,
+                        pin_rect.y,
+                        pin_rect.w,
+                        pin_rect.h,
+                        family,
+                        10.0 * fscale,
+                        600,
+                        if is_pinned {
+                            accent
+                        } else {
+                            Rgba::u8(173, 186, 199, 0.90)
+                        },
+                        TextAlign::Center,
+                        crisp,
+                    );
+                    self.widgets.push(HitItem {
+                        rect: pin_rect,
+                        action: WidgetAction::TogglePinClip(text),
+                    });
+                    ry += row_h + 6.0;
+                }
+            }
+            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Clipboard);
+            return;
+        }
+
+        if self.expanded_panel == ExpandedPanel::Quick {
+            let hdr_txt = tr.panel_quick.to_uppercase();
+            let hdr_w = (r.measure_text_width(&hdr_txt, family, 10.0 * fscale, 700).ceil() + 20.0)
+                .clamp(78.0, 190.0);
+            r.draw_glass_pill_btn(art_x, art_y + 2.0, hdr_w, 20.0, 10.0, false, false, accent);
+            r.draw_text(
+                &hdr_txt,
+                art_x,
+                art_y + 2.0,
+                hdr_w,
+                20.0,
+                family,
+                10.0 * fscale,
+                700,
+                accent,
+                TextAlign::Center,
+                crisp,
+            );
+
+            let panel_x = cx + pad_x;
+            let panel_y = cy + 48.0 * s;
+            let panel_w = (cw - pad_x - pad_r).max(120.0);
+            let panel_h = (ch - 62.0 * s).max(110.0);
+            r.draw_liquid_glass_panel(
+                panel_x,
+                panel_y,
+                panel_w,
+                panel_h,
+                16.0 * s,
+                neutral_glass,
+                self.config.specular_intensity,
+            );
+
+            // Row 1: 5 one-tap Quick Toggles (Mic | DND | Capture | BT | Ghost)
+            let toggles = [
+                (tr.quick_mic, self.mic_muted, WidgetAction::ToggleMicMute),
+                (tr.quick_dnd, self.config.dnd_mode, WidgetAction::ToggleDnd),
+                (tr.quick_shot, false, WidgetAction::TriggerScreenshot),
+                (tr.quick_bt, false, WidgetAction::OpenBluetooth),
+                (tr.quick_ghost, self.config.ghost_mode, WidgetAction::ToggleGhostMode),
+            ];
+            let btn_gap = 6.0;
+            let btn_w = ((panel_w - 20.0 - btn_gap * 4.0) / 5.0).max(40.0);
+            let btn_y = panel_y + 12.0;
+            let btn_h = 34.0;
+            for (i, (lbl, is_active, act)) in toggles.into_iter().enumerate() {
+                let bx = panel_x + 10.0 + i as f32 * (btn_w + btn_gap);
+                let br = RectF {
+                    x: bx,
+                    y: btn_y,
+                    w: btn_w,
+                    h: btn_h,
+                };
+                let hov = br.contains(self.mouse_x, self.mouse_y);
+                r.draw_glass_pill_btn(bx, btn_y, btn_w, btn_h, 11.0, hov, is_active, accent);
+                r.draw_text(
+                    lbl,
+                    bx,
+                    btn_y,
+                    btn_w,
+                    btn_h,
+                    family,
+                    10.8 * fscale,
+                    if is_active { 700 } else { 600 },
+                    if is_active {
+                        if i == 0 {
+                            Rgba::u8(244, 112, 103, 0.98)
+                        } else {
+                            accent
+                        }
+                    } else {
+                        Rgba::u8(205, 217, 229, 0.94)
+                    },
+                    TextAlign::Center,
+                    crisp,
+                );
+                self.widgets.push(HitItem {
+                    rect: br,
+                    action: act,
+                });
+            }
+
+            // Row 2: Quick Capture & Instant Timer input
+            let cap_y = btn_y + btn_h + 12.0;
+            r.draw_text(
+                tr.quick_capture_title,
+                panel_x + 12.0,
+                cap_y,
+                panel_w - 24.0,
+                16.0,
+                family,
+                11.0 * fscale,
+                600,
+                Rgba::u8(173, 186, 199, 0.90),
+                TextAlign::Left,
+                crisp,
+            );
+            let inp_y = cap_y + 20.0;
+            let save_w = 50.0;
+            let open_w = 56.0;
+            let inp_w = (panel_w - 20.0 - save_w - open_w - 10.0).max(80.0);
+            let inp_rect = RectF {
+                x: panel_x + 10.0,
+                y: inp_y,
+                w: inp_w,
+                h: 32.0,
+            };
+            let is_editing = self.focused_field == Some(FieldId::QuickCapture);
+            r.fill_rounded_rect(
+                inp_rect.x,
+                inp_rect.y,
+                inp_rect.w,
+                inp_rect.h,
+                10.0,
+                Rgba::u8(28, 33, 40, 0.92),
+            );
+            r.draw_rounded_rect(
+                inp_rect.x,
+                inp_rect.y,
+                inp_rect.w,
+                inp_rect.h,
+                10.0,
+                if is_editing { 1.4 } else { 1.0 },
+                if is_editing {
+                    accent
+                } else {
+                    Rgba::u8(68, 76, 86, 0.90)
+                },
+            );
+            let show_txt = if self.edit_buffer.is_empty() && !is_editing {
+                tr.quick_capture_placeholder.to_string()
+            } else if is_editing {
+                format!("{}|", self.edit_buffer)
+            } else {
+                self.edit_buffer.clone()
+            };
+            let txt_col = if self.edit_buffer.is_empty() && !is_editing {
+                Rgba::u8(118, 131, 144, 0.90)
+            } else {
+                Rgba::u8(205, 217, 229, 0.98)
+            };
+            r.draw_text(
+                &show_txt,
+                inp_rect.x + 10.0,
+                inp_rect.y,
+                inp_rect.w - 16.0,
+                inp_rect.h,
+                family,
+                11.2 * fscale,
+                base_w,
+                txt_col,
+                TextAlign::Left,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: inp_rect,
+                action: WidgetAction::FocusField(FieldId::QuickCapture),
+            });
+
+            let save_rect = RectF {
+                x: inp_rect.x + inp_rect.w + 5.0,
+                y: inp_y,
+                w: save_w,
+                h: 32.0,
+            };
+            let save_hov = save_rect.contains(self.mouse_x, self.mouse_y);
+            r.draw_glass_pill_btn(
+                save_rect.x,
+                save_rect.y,
+                save_rect.w,
+                save_rect.h,
+                10.0,
+                save_hov,
+                true,
+                accent,
+            );
+            r.draw_text(
+                tr.quick_save_btn,
+                save_rect.x,
+                save_rect.y,
+                save_rect.w,
+                save_rect.h,
+                family,
+                11.0 * fscale,
+                700,
+                accent,
+                TextAlign::Center,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: save_rect,
+                action: WidgetAction::SubmitQuickCapture,
+            });
+
+            let notes_rect = RectF {
+                x: save_rect.x + save_w + 5.0,
+                y: inp_y,
+                w: open_w,
+                h: 32.0,
+            };
+            let notes_hov = notes_rect.contains(self.mouse_x, self.mouse_y);
+            r.draw_glass_pill_btn(
+                notes_rect.x,
+                notes_rect.y,
+                notes_rect.w,
+                notes_rect.h,
+                10.0,
+                notes_hov,
+                false,
+                accent,
+            );
+            r.draw_text(
+                tr.quick_notes_btn,
+                notes_rect.x,
+                notes_rect.y,
+                notes_rect.w,
+                notes_rect.h,
+                family,
+                10.5 * fscale,
+                600,
+                Rgba::u8(205, 217, 229, 0.92),
+                TextAlign::Center,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: notes_rect,
+                action: WidgetAction::OpenNotesFile,
+            });
+
+            draw_page_dots(r, &mut self.widgets, ExpandedPanel::Quick);
+            return;
+        }
+
+        // Alternate expanded pages (scrolled vertically via mouse wheel): Clipboard, Quick, Focus, Shelf, Perf!
         // Drawn cleanly WITHOUT album art underneath and with neutral Liquid Glass surfaces!
         if self.expanded_panel == ExpandedPanel::Focus {
             let hdr_txt = tr.focus_title.to_uppercase();
@@ -5018,7 +5955,7 @@ impl UiState {
                 );
             }
 
-            // Row 3: App footprint, display Hz / battery & Trim RAM action pill
+            // Row 3: App footprint & display Hz / battery (auto-trimmed when idle!)
             let foot_y = panel_y + panel_h - 32.0;
             let foot_txt = if self.stats.has_battery {
                 format!(
@@ -5040,7 +5977,7 @@ impl UiState {
                 &foot_txt,
                 bar_x,
                 foot_y,
-                (bar_w - 92.0).max(80.0),
+                bar_w,
                 24.0,
                 family,
                 11.0 * fscale,
@@ -5049,41 +5986,6 @@ impl UiState {
                 TextAlign::Left,
                 crisp,
             );
-
-            let trim_rect = RectF {
-                x: panel_x + panel_w - 96.0,
-                y: foot_y,
-                w: 82.0,
-                h: 24.0,
-            };
-            let trim_hov = trim_rect.contains(self.mouse_x, self.mouse_y);
-            r.draw_glass_pill_btn(
-                trim_rect.x,
-                trim_rect.y,
-                trim_rect.w,
-                trim_rect.h,
-                12.0,
-                trim_hov,
-                false,
-                accent,
-            );
-            r.draw_text(
-                tr.trim_ram,
-                trim_rect.x,
-                trim_rect.y,
-                trim_rect.w,
-                trim_rect.h,
-                family,
-                11.0 * fscale,
-                600,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
-            self.widgets.push(HitItem {
-                rect: trim_rect,
-                action: WidgetAction::TrimRam,
-            });
 
             draw_page_dots(r, &mut self.widgets, ExpandedPanel::Perf);
             return;
@@ -6079,8 +6981,8 @@ impl UiState {
             crisp,
         );
 
-        // Compact 1-click language switcher (EN | VI | 中文) in Studio header
-        let lang_box_w = 114.0;
+        // Compact 1-click language switcher (VI | EN) in Studio header
+        let lang_box_w = 78.0;
         let lang_box_h = 24.0;
         let lang_box_x = inner_x + inner_w - 28.0 - 8.0 - lang_box_w;
         let lang_box_y = cy + 16.0;
@@ -6092,8 +6994,8 @@ impl UiState {
             12.0,
             Rgba::new(1.0, 1.0, 1.0, 0.10),
         );
-        let lang_items = [("EN", "en", Lang::En), ("VI", "vi", Lang::Vi), ("中文", "zh", Lang::Zh)];
-        let seg_w = (lang_box_w - 4.0) / 3.0;
+        let lang_items = [("VI", "vi", Lang::Vi), ("EN", "en", Lang::En)];
+        let seg_w = (lang_box_w - 4.0) / 2.0;
         for (i, (lbl, code, l)) in lang_items.iter().enumerate() {
             let lr = RectF {
                 x: lang_box_x + 2.0 + i as f32 * seg_w,
@@ -6231,7 +7133,7 @@ impl UiState {
 
         match self.studio_tab {
             StudioTab::Engine => {
-                // Hardware Telemetry Strip (TRUE Total RAM!)
+                // Hardware Telemetry Strip
                 let strip_h = 36.0;
                 r.fill_rounded_rect(inner_x, y, row_w, strip_h, 12.0, accent.with_alpha(0.14));
                 r.draw_rounded_rect(inner_x, y, row_w, strip_h, 12.0, 1.0, accent.with_alpha(0.32));
@@ -6240,7 +7142,6 @@ impl UiState {
                 } else {
                     match lang {
                         Lang::Vi => "Nghỉ (0% GPU)".to_string(),
-                        Lang::Zh => "休眠 (0% GPU)".to_string(),
                         Lang::En => "Idle (0% GPU)".to_string(),
                     }
                 };
@@ -6256,7 +7157,7 @@ impl UiState {
                     &hw_txt,
                     inner_x + 12.0,
                     y,
-                    row_w - 94.0,
+                    row_w - 24.0,
                     strip_h,
                     family,
                     11.5 * fscale,
@@ -6265,98 +7166,7 @@ impl UiState {
                     TextAlign::Left,
                     crisp,
                 );
-                let trim_btn = RectF {
-                    x: inner_x + row_w - 78.0,
-                    y: y + 6.0,
-                    w: 70.0,
-                    h: 24.0,
-                };
-                let hov = trim_btn.contains(self.mouse_x, self.mouse_y);
-                r.fill_rounded_rect(
-                    trim_btn.x,
-                    trim_btn.y,
-                    trim_btn.w,
-                    trim_btn.h,
-                    12.0,
-                    Rgba::u8(52, 211, 153, if hov { 0.36 } else { 0.22 }),
-                );
-                r.draw_rounded_rect(
-                    trim_btn.x,
-                    trim_btn.y,
-                    trim_btn.w,
-                    trim_btn.h,
-                    12.0,
-                    1.0,
-                    Rgba::u8(52, 211, 153, 0.5),
-                );
-                r.draw_text(
-                    tr.trim_ram,
-                    trim_btn.x,
-                    trim_btn.y,
-                    trim_btn.w,
-                    trim_btn.h,
-                    family,
-                    11.0 * fscale,
-                    700,
-                    Rgba::u8(167, 243, 208, 1.0),
-                    TextAlign::Center,
-                    crisp,
-                );
-                if trim_btn.y + trim_btn.h > view_y && trim_btn.y < view_y + view_h {
-                    self.widgets.push(HitItem {
-                        rect: trim_btn,
-                        action: WidgetAction::TrimRam,
-                    });
-                }
                 y += strip_h + 8.0;
-
-                // Target Refresh Rate (Hz)
-                let det = self.hardware.detected_refresh_hz;
-                let fps_sub = i18n::target_fps_sub(lang, self.config.target_fps, det);
-                let fps_auto = self.config.target_fps == 0;
-                y = self.draw_auto_num_row(
-                    r,
-                    inner_x,
-                    y,
-                    row_w,
-                    view_y,
-                    view_h,
-                    tr.target_fps_title,
-                    &fps_sub,
-                    tr.auto,
-                    fps_auto,
-                    WidgetAction::SetTargetFpsAuto,
-                    FieldId::TargetFps,
-                    "Hz",
-                    accent,
-                    family,
-                    fscale,
-                    base_w,
-                    crisp,
-                );
-
-                // RAM Mode (1 clean row!)
-                let mem_mode = self.config.memory_mode.clone();
-                y = self.draw_pills_row(
-                    r,
-                    inner_x,
-                    y,
-                    row_w,
-                    view_y,
-                    view_h,
-                    tr.ram_mode_title,
-                    tr.ram_mode_sub,
-                    &[
-                        (tr.ram_ultra, mem_mode == "ultra-low", WidgetAction::SetMemoryMode("ultra-low")),
-                        (tr.ram_balanced, mem_mode == "balanced", WidgetAction::SetMemoryMode("balanced")),
-                        (tr.ram_perf, mem_mode == "performance", WidgetAction::SetMemoryMode("performance")),
-                    ],
-                    accent,
-                    family,
-                    fscale,
-                    base_w,
-                    crisp,
-                );
 
                 // Animation Speed
                 let anim_sub = i18n::anim_speed_sub(lang, self.config.animation_speed);
@@ -6383,32 +7193,19 @@ impl UiState {
                     crisp,
                 );
 
-                // VSync & Motion pills
-                let uncap = self.config.uncap_fps;
+                // Reduce Motion toggle
                 let red = self.config.reduce_motion;
-                let show_fps = self.config.show_fps_overlay;
-                y = self.draw_pills_row(
+                y = self.draw_toggle_row(
                     r,
                     inner_x,
                     y,
                     row_w,
                     view_y,
                     view_h,
-                    tr.vsync_title,
-                    tr.vsync_sub,
-                    &[
-                        (
-                            if uncap { tr.pill_uncap } else { tr.pill_vsync },
-                            uncap,
-                            WidgetAction::ToggleUncap,
-                        ),
-                        (
-                            if red { tr.pill_no_anim } else { tr.pill_smooth },
-                            red,
-                            WidgetAction::ToggleReduceMotion,
-                        ),
-                        (tr.pill_fps, show_fps, WidgetAction::ToggleShowFps),
-                    ],
+                    tr.reduce_motion_title,
+                    tr.reduce_motion_sub,
+                    red,
+                    WidgetAction::ToggleReduceMotion,
                     accent,
                     family,
                     fscale,
@@ -6510,14 +7307,15 @@ impl UiState {
             }
 
             StudioTab::Glass => {
-                // 4 Glass Preset Cards
+                // 5 Theme & Glass Preset Cards (GH Dimmed flagship + 4 classic Liquid Glass presets)
                 let presets = [
+                    ("github-dark-dimmed", tr.preset_github_dimmed),
                     ("liquid", tr.preset_liquid),
                     ("crystal", tr.preset_crystal),
                     ("frosted", tr.preset_frosted),
                     ("smoked", tr.preset_smoked),
                 ];
-                let pw = (row_w - 18.0) / 4.0;
+                let pw = (row_w - 24.0) / 5.0;
                 for (i, (id, lbl)) in presets.iter().enumerate() {
                     let pr = RectF {
                         x: inner_x + i as f32 * (pw + 6.0),
@@ -6559,7 +7357,7 @@ impl UiState {
                         pr.w,
                         pr.h,
                         family,
-                        12.0 * fscale,
+                        11.0 * fscale,
                         if active { 700 } else { 600 },
                         if active {
                             accent
@@ -7327,6 +8125,63 @@ impl UiState {
                     crisp,
                 );
 
+                let dnd_on = self.config.dnd_mode;
+                y = self.draw_toggle_row(
+                    r,
+                    inner_x,
+                    y,
+                    row_w,
+                    view_y,
+                    view_h,
+                    tr.dnd_title,
+                    tr.dnd_sub,
+                    dnd_on,
+                    WidgetAction::ToggleDnd,
+                    accent,
+                    family,
+                    fscale,
+                    base_w,
+                    crisp,
+                );
+
+                let clip_prev_on = self.config.show_clipboard_preview;
+                y = self.draw_toggle_row(
+                    r,
+                    inner_x,
+                    y,
+                    row_w,
+                    view_y,
+                    view_h,
+                    tr.clip_preview_title,
+                    tr.clip_preview_sub,
+                    clip_prev_on,
+                    WidgetAction::ToggleClipPreview,
+                    accent,
+                    family,
+                    fscale,
+                    base_w,
+                    crisp,
+                );
+
+                let live_act_on = self.config.show_live_activities;
+                y = self.draw_toggle_row(
+                    r,
+                    inner_x,
+                    y,
+                    row_w,
+                    view_y,
+                    view_h,
+                    tr.live_act_title,
+                    tr.live_act_sub,
+                    live_act_on,
+                    WidgetAction::ToggleLiveActivities,
+                    accent,
+                    family,
+                    fscale,
+                    base_w,
+                    crisp,
+                );
+
                 let notif_on = self.config.show_notifications;
                 y = self.draw_toggle_row(
                     r,
@@ -7579,137 +8434,6 @@ impl UiState {
         }
 
         r.pop_rect_clip();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_auto_num_row(
-        &mut self,
-        r: &mut NativeRenderer,
-        x: f32,
-        y: f32,
-        w: f32,
-        view_y: f32,
-        view_h: f32,
-        title: &str,
-        sub: &str,
-        auto_label: &str,
-        is_auto: bool,
-        auto_action: WidgetAction,
-        field: FieldId,
-        unit: &str,
-        accent: Rgba,
-        family: &str,
-        fscale: f32,
-        base_w: u16,
-        crisp: bool,
-    ) -> f32 {
-        let h = 48.0;
-        if y + h <= view_y || y >= view_y + view_h {
-            return y + h + 8.0;
-        }
-        r.fill_rounded_rect(x, y, w, h, 14.0, Rgba::new(1.0, 1.0, 1.0, 0.08));
-        let auto_w = (r.measure_text_width(auto_label, family, 11.0 * fscale, 600) + 18.0).max(48.0);
-        let right_reserved = 86.0 + auto_w + 18.0;
-        r.draw_text(
-            title,
-            x + 12.0,
-            y + 7.0,
-            (w - right_reserved).max(120.0),
-            17.0,
-            family,
-            12.0 * fscale,
-            600,
-            Rgba::new(1.0, 1.0, 1.0, 0.96),
-            TextAlign::Left,
-            crisp,
-        );
-        r.draw_text(
-            sub,
-            x + 12.0,
-            y + 24.0,
-            (w - right_reserved).max(120.0),
-            16.0,
-            family,
-            11.0 * fscale,
-            base_w,
-            Rgba::new(1.0, 1.0, 1.0, 0.65),
-            TextAlign::Left,
-            crisp,
-        );
-
-        let auto_btn = RectF {
-            x: x + w - 86.0 - auto_w,
-            y: y + 12.0,
-            w: auto_w,
-            h: 24.0,
-        };
-        let hov = auto_btn.contains(self.mouse_x, self.mouse_y);
-        r.fill_rounded_rect(
-            auto_btn.x,
-            auto_btn.y,
-            auto_btn.w,
-            auto_btn.h,
-            12.0,
-            if is_auto {
-                Rgba::new(1.0, 1.0, 1.0, 0.24)
-            } else {
-                Rgba::new(1.0, 1.0, 1.0, if hov { 0.18 } else { 0.10 })
-            },
-        );
-        if is_auto {
-            r.draw_rounded_rect(
-                auto_btn.x,
-                auto_btn.y,
-                auto_btn.w,
-                auto_btn.h,
-                12.0,
-                1.0,
-                Rgba::new(1.0, 1.0, 1.0, 0.48),
-            );
-        }
-        r.draw_text(
-            auto_label,
-            auto_btn.x,
-            auto_btn.y,
-            auto_btn.w,
-            auto_btn.h,
-            family,
-            11.0 * fscale,
-            if is_auto { 700 } else { 600 },
-            if is_auto {
-                accent
-            } else {
-                Rgba::new(1.0, 1.0, 1.0, 0.80)
-            },
-            TextAlign::Center,
-            crisp,
-        );
-        if auto_btn.y + auto_btn.h > view_y && auto_btn.y < view_y + view_h {
-            self.widgets.push(HitItem {
-                rect: auto_btn,
-                action: auto_action,
-            });
-        }
-
-        self.draw_field_box(
-            r,
-            RectF {
-                x: x + w - 80.0,
-                y: y + 11.0,
-                w: 70.0,
-                h: 26.0,
-            },
-            field,
-            unit,
-            view_y,
-            view_h,
-            accent,
-            family,
-            fscale,
-            crisp,
-        );
-
-        y + h + 8.0
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8546,22 +9270,11 @@ fn draw_battery_icon(
 }
 
 fn format_clock_now(is24h: bool) -> String {
-    #[cfg(target_os = "windows")]
     let (h, m) = unsafe {
         use windows::Win32::Foundation::SYSTEMTIME;
         use windows::Win32::System::SystemInformation::GetLocalTime;
         let st: SYSTEMTIME = GetLocalTime();
         (st.wHour, st.wMinute)
-    };
-    #[cfg(not(target_os = "windows"))]
-    let (h, m) = unsafe {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        (tm.tm_hour.clamp(0, 23) as u16, tm.tm_min.clamp(0, 59) as u16)
     };
     if is24h {
         format!("{h:02}:{m:02}")
@@ -9470,10 +10183,14 @@ mod tests {
             Some(UiEffect::AdjustVolume(4))
         ));
 
-        // Expanded Island -> wheel down cycles Media -> Focus -> Shelf -> Perf -> Media
+        // Expanded Island -> wheel down cycles Media -> Clipboard -> Quick -> Focus -> Shelf -> Perf -> Media
         ui.expanded = true;
         assert_eq!(ui.expanded_panel, ExpandedPanel::Media);
         assert!(!ui.wants_live_sys_stats());
+        assert!(ui.on_wheel(-120).is_empty());
+        assert_eq!(ui.expanded_panel, ExpandedPanel::Clipboard);
+        assert!(ui.on_wheel(-120).is_empty());
+        assert_eq!(ui.expanded_panel, ExpandedPanel::Quick);
         assert!(ui.on_wheel(-120).is_empty());
         assert_eq!(ui.expanded_panel, ExpandedPanel::Focus);
         assert!(ui.on_wheel(-120).is_empty());
@@ -9487,6 +10204,51 @@ mod tests {
         // Wheel up cycles backwards
         assert!(ui.on_wheel(120).is_empty());
         assert_eq!(ui.expanded_panel, ExpandedPanel::Perf);
+    }
+
+    #[test]
+    fn quick_capture_starts_timer_or_emits_note_and_dnd_blocks_notifications() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 10.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.open_quick_capture();
+        assert_eq!(ui.expanded_panel, ExpandedPanel::Quick);
+        assert_eq!(ui.focused_field, Some(FieldId::QuickCapture));
+        for c in "10m Họp nhóm".chars() {
+            let _ = ui.on_char(c);
+        }
+        let fx = ui.on_char('\r');
+        assert!(matches!(fx.as_slice(), [UiEffect::SetFocusable(false)]));
+        assert!(ui.quick_timer_running);
+        assert_eq!(ui.quick_timer_rem, 600);
+        assert_eq!(ui.quick_timer_label, "Họp nhóm");
+
+        ui.open_quick_capture();
+        for c in "Mua cà phê".chars() {
+            let _ = ui.on_char(c);
+        }
+        let fx2 = ui.on_char('\r');
+        assert!(matches!(fx2.first(), Some(UiEffect::SaveQuickNote(ref t)) if t == "Mua cà phê"));
+
+        ui.config.dnd_mode = true;
+        ui.on_notification(NotifBanner {
+            id: 1,
+            app_name: "Discord".to_string(),
+            badge_text: "D",
+            accent_hex: "#5865F2",
+            title: "Ping".to_string(),
+            body: "Hello".to_string(),
+            unread_count: 0,
+            target_hwnd: 0,
+            app_match_hint: String::new(),
+        });
+        assert!(ui.active_notif.is_none());
     }
 
     #[test]

@@ -5,19 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickApp {
-    pub id: String,
-    pub name: String,
-    pub target: String,
-    pub icon: String,
-    pub color: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
-    pub glass_preset: String,       // "liquid" | "frosted" | "smoked" | "crystal"
+    pub glass_preset: String,       // "github-dark-dimmed" | "liquid" | "frosted" | "smoked" | "crystal"
     pub glass_opacity: f32,         // 0.20..0.88
     pub specular_intensity: f32,    // 0.0..1.0
     pub shadow_intensity: f32,      // 0.0..1.0 (0.0 = Off)
@@ -62,47 +52,43 @@ pub struct AppConfig {
     pub auto_hide_edge: bool,         // auto-tuck pill into top screen edge when idle, reveal on hover
     pub magnetic_snap: bool,          // magnetically snap pill to top-center/corners/edges while dragging
     pub pinned_files: Vec<String>,    // persisted File Drop Shelf references (never copied/moved)
+    pub pinned_clips: Vec<String>,    // persisted pinned clipboard snippets
+    pub notes_path: String,           // optional custom path for Quick Capture markdown notes
+    pub show_clipboard_preview: bool, // auto-preview HEX colors, math expressions, and EN->VI phrases on copy
+    pub show_live_activities: bool,   // show active downloads and quick countdown timers in collapsed pill
+    pub dnd_mode: bool,               // silence notification popups
     pub show_volume_hud: bool,
     pub ambient_glow: bool,
     pub enable_island: bool,
-    pub enable_dock: bool,
-    pub dock_bottom_offset: i32,    // 4..64
-    pub dock_icon_size: u32,        // 32..64
-    pub dock_magnification: f32,    // 1.0..1.55
-    pub dock_show_running_apps: bool,
-    pub dock_show_dynamic_pill: bool,
-    pub auto_hide_win_taskbar: bool,
-    // Performance, Refresh Rate (60Hz-360Hz+), Memory & Crisp Typography
-    pub target_fps: u32,            // 0 = Auto (monitor native Hz), or 30..500
-    pub hit_test_hz: u32,           // 0 = Auto (monitor native Hz up to 360), or 30..500
-    pub uncap_fps: bool,            // true = pass --disable-frame-rate-limit on launch
+    // Performance & Typography (auto-matched to display Hz; simplified from technical toggles)
+    pub target_fps: u32,            // 0 = Auto (monitor native Hz)
+    pub hit_test_hz: u32,           // 0 = Auto (monitor native Hz up to 360)
+    pub uncap_fps: bool,            // always false unless manually edited in JSON
     pub animation_speed: f32,       // 0.3..2.0 (1.0 = normal, >1 = snappier)
     pub reduce_motion: bool,        // disable spring animations
-    pub memory_mode: String,        // "ultra-low" | "balanced" | "performance"
+    pub memory_mode: String,        // "ultra-low"
     pub font_family: String,        // "Segoe UI Variable Text" | "Inter" | custom
     pub font_scale: f32,            // 0.85..1.35
     pub font_weight: u16,           // 400..700
     pub font_sharpness: String,     // "crisp" | "smooth" | "native"
-    pub show_fps_overlay: bool,     // live FPS readout in Studio / idle
+    pub show_fps_overlay: bool,     // kept for test compatibility, defaults false
     pub fullscreen_auto_hide: bool, // auto-hide when a fullscreen game or video is active
     pub ghost_mode: bool,           // exclude Island from screenshots / screen capture
     pub show_privacy_dots: bool,    // show green (camera) / orange (mic) privacy dots
     pub show_notifications: bool,   // show Dynamic Island popups for IG/FB/Messenger/Windows toasts
     pub notif_duration_ms: u32,     // 2000..15000ms auto-dismiss delay for notifications
     pub start_with_windows: bool,   // launch automatically on Windows login
-    pub language: String,           // "en" | "vi" | "zh"
-    pub enabled_tabs: Vec<String>,
-    pub quick_apps: Vec<QuickApp>,
+    pub language: String,           // "vi" | "en"
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            glass_preset: "liquid".to_string(),
-            glass_opacity: 0.46,
-            specular_intensity: 0.86,
+            glass_preset: "github-dark-dimmed".to_string(),
+            glass_opacity: 0.78,
+            specular_intensity: 0.35,
             shadow_intensity: 0.45,
-            accent_color: "#38bdf8".to_string(),
+            accent_color: "#539bf5".to_string(),
             dock_position: "top-center".to_string(),
             top_offset: 10,
             horizontal_offset: 0,
@@ -122,7 +108,7 @@ impl Default for AppConfig {
             show_battery: true,
             show_sys_stats: false,
             show_media_in_idle: true,
-            web_browsing_mode: false,
+            web_browsing_mode: true,
             show_lyrics: true,
             lyrics_show_icon: false,
             lyrics_idle_lines: 1,
@@ -143,16 +129,14 @@ impl Default for AppConfig {
             auto_hide_edge: false,
             magnetic_snap: true,
             pinned_files: Vec::new(),
+            pinned_clips: Vec::new(),
+            notes_path: String::new(),
+            show_clipboard_preview: true,
+            show_live_activities: true,
+            dnd_mode: false,
             show_volume_hud: true,
             ambient_glow: true,
             enable_island: true,
-            enable_dock: false,
-            dock_bottom_offset: 10,
-            dock_icon_size: 46,
-            dock_magnification: 1.36,
-            dock_show_running_apps: true,
-            dock_show_dynamic_pill: true,
-            auto_hide_win_taskbar: false,
             target_fps: 0,
             hit_test_hz: 0,
             uncap_fps: false,
@@ -170,36 +154,7 @@ impl Default for AppConfig {
             show_notifications: true,
             notif_duration_ms: 5000,
             start_with_windows: false,
-            language: "en".to_string(),
-            enabled_tabs: vec![
-                "media".to_string(),
-                "timer".to_string(),
-                "apps".to_string(),
-                "clipboard".to_string(),
-            ],
-            quick_apps: vec![
-                QuickApp {
-                    id: "explorer".to_string(),
-                    name: "Files".to_string(),
-                    target: "explorer.exe".to_string(),
-                    icon: "folder".to_string(),
-                    color: "#38bdf8".to_string(),
-                },
-                QuickApp {
-                    id: "terminal".to_string(),
-                    name: "Terminal".to_string(),
-                    target: "wt.exe".to_string(),
-                    icon: "terminal".to_string(),
-                    color: "#a78bfa".to_string(),
-                },
-                QuickApp {
-                    id: "taskmgr".to_string(),
-                    name: "Task Mgr".to_string(),
-                    target: "taskmgr.exe".to_string(),
-                    icon: "activity".to_string(),
-                    color: "#34d399".to_string(),
-                },
-            ],
+            language: "vi".to_string(),
         }
     }
 }
@@ -210,38 +165,10 @@ fn config_file_path() -> &'static Path {
 }
 
 fn build_config_file_path() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        let base = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("DynamicRust").join("config.json")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let base = std::env::var("HOME")
-            .map(|h| {
-                PathBuf::from(h)
-                    .join("Library")
-                    .join("Application Support")
-            })
-            .unwrap_or_else(|_| PathBuf::from("."));
-        base.join("Rustamic").join("config.json")
-    }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    {
-        let base = std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|h| PathBuf::from(h).join(".config"))
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("rustamic").join("config.json")
-    }
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("DynamicRust").join("config.json")
 }
 
 pub fn load_config() -> AppConfig {

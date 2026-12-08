@@ -1,22 +1,16 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
-    En,
     Vi,
-    Zh,
+    En,
 }
 
 impl Lang {
     pub fn from_code(code: &str) -> Self {
         let c = code.trim();
-        if c.eq_ignore_ascii_case("vi") || c.eq_ignore_ascii_case("vi-vn") {
-            Self::Vi
-        } else if c.eq_ignore_ascii_case("zh")
-            || c.eq_ignore_ascii_case("zh-cn")
-            || c.eq_ignore_ascii_case("zh-hans")
-        {
-            Self::Zh
-        } else {
+        if c.eq_ignore_ascii_case("en") || c.eq_ignore_ascii_case("en-us") {
             Self::En
+        } else {
+            Self::Vi
         }
     }
 }
@@ -36,22 +30,9 @@ pub struct Strings {
     pub tab_glass: &'static str,
     pub tab_island: &'static str,
 
-    pub trim_ram: &'static str,
-    pub auto: &'static str,
-    pub target_fps_title: &'static str,
-    pub ram_mode_title: &'static str,
-    pub ram_mode_sub: &'static str,
-    pub ram_ultra: &'static str,
-    pub ram_balanced: &'static str,
-    pub ram_perf: &'static str,
     pub anim_speed_title: &'static str,
-    pub vsync_title: &'static str,
-    pub vsync_sub: &'static str,
-    pub pill_uncap: &'static str,
-    pub pill_vsync: &'static str,
-    pub pill_no_anim: &'static str,
-    pub pill_smooth: &'static str,
-    pub pill_fps: &'static str,
+    pub reduce_motion_title: &'static str,
+    pub reduce_motion_sub: &'static str,
     pub font_render_title: &'static str,
     pub font_render_sub: &'static str,
     pub sharp_crisp: &'static str,
@@ -62,6 +43,7 @@ pub struct Strings {
     pub font_scale_title: &'static str,
     pub font_weight_title: &'static str,
 
+    pub preset_github_dimmed: &'static str,
     pub preset_liquid: &'static str,
     pub preset_crystal: &'static str,
     pub preset_frosted: &'static str,
@@ -143,6 +125,35 @@ pub struct Strings {
     pub focus_done: &'static str,
     pub perf_title: &'static str,
     pub perf_cores: &'static str,
+
+    pub panel_clipboard: &'static str,
+    pub panel_quick: &'static str,
+    pub clip_empty: &'static str,
+    pub clip_clear: &'static str,
+    pub clip_copied: &'static str,
+    pub clip_pin: &'static str,
+    pub clip_unpin: &'static str,
+    pub quick_mic: &'static str,
+    pub quick_dnd: &'static str,
+    pub quick_shot: &'static str,
+    pub quick_bt: &'static str,
+    pub quick_ghost: &'static str,
+    pub quick_capture_title: &'static str,
+    pub quick_capture_placeholder: &'static str,
+    pub quick_save_btn: &'static str,
+    pub quick_notes_btn: &'static str,
+    pub mic_muted_hud: &'static str,
+    pub mic_unmuted_hud: &'static str,
+    pub note_saved_hud: &'static str,
+    pub timer_started_hud: &'static str,
+    pub download_done_hud: &'static str,
+    pub clip_preview_title: &'static str,
+    pub clip_preview_sub: &'static str,
+    pub live_act_title: &'static str,
+    pub live_act_sub: &'static str,
+    pub dnd_title: &'static str,
+    pub dnd_sub: &'static str,
+
     pub web_browse_title: &'static str,
     pub web_browse_sub: &'static str,
     pub web_browse_on: &'static str,
@@ -172,16 +183,13 @@ pub struct Strings {
     pub reset_sub: &'static str,
     pub reset_btn: &'static str,
 
-    #[allow(dead_code)]
     pub tray_toggle: &'static str,
-    #[allow(dead_code)]
     pub tray_studio: &'static str,
-    #[allow(dead_code)]
     pub tray_quit: &'static str,
 }
 
 const EN: Strings = Strings {
-    app_name: "Rustamic",
+    app_name: "Dynamic Island",
     mute: "Mute",
     source_media: "MEDIA",
     source_fallback: "YOUTUBE / MEDIA",
@@ -190,27 +198,14 @@ const EN: Strings = Strings {
     playing_windows: "Playing on Windows",
     ready_sub: "Open YouTube, Spotify, or Edge to auto-connect",
 
-    studio_title: "Rustamic Studio",
-    tab_engine: "Engine & Font",
-    tab_glass: "Liquid Glass",
-    tab_island: "Island Behavior",
+    studio_title: "Island Studio",
+    tab_engine: "Motion & Font",
+    tab_glass: "Theme & Glass",
+    tab_island: "Behavior",
 
-    trim_ram: "Trim RAM",
-    auto: "Auto",
-    target_fps_title: "Target Refresh Rate",
-    ram_mode_title: "RAM Mode",
-    ram_mode_sub: "Auto idle working-set trim",
-    ram_ultra: "Ultra-Low",
-    ram_balanced: "Balanced",
-    ram_perf: "Perf",
     anim_speed_title: "Animation Speed",
-    vsync_title: "VSync & Motion",
-    vsync_sub: "VSync locks tear-free native monitor Hz",
-    pill_uncap: "Uncap",
-    pill_vsync: "VSync",
-    pill_no_anim: "No Anim",
-    pill_smooth: "Smooth",
-    pill_fps: "FPS",
+    reduce_motion_title: "Reduce Motion",
+    reduce_motion_sub: "Disable spring animations for instant transitions",
     font_render_title: "Font Rendering",
     font_render_sub: "Native DirectWrite anti-aliasing",
     sharp_crisp: "Crisp",
@@ -221,15 +216,16 @@ const EN: Strings = Strings {
     font_scale_title: "Font Size Scale",
     font_weight_title: "Font Weight",
 
+    preset_github_dimmed: "GH Dimmed",
     preset_liquid: "Liquid",
     preset_crystal: "Crystal",
     preset_frosted: "Frosted",
     preset_smoked: "Smoked",
-    glass_opacity_title: "Glass Tint Opacity",
+    glass_opacity_title: "Surface Opacity",
     specular_title: "Specular Rim & Sheen",
     shadow_title: "Soft Drop Shadow",
     ambient_title: "Ambient Album Glow",
-    ambient_sub: "Tint glass subtly from active media artwork",
+    ambient_sub: "Tint capsule subtly from active media artwork",
     accent_title: "Accent Color",
     accent_sub: "Visualizer, slider & highlights",
 
@@ -281,7 +277,7 @@ const EN: Strings = Strings {
     prog_wavy: "Wavy",
     prog_slim: "Slim",
     island_shape_title: "Island Shape",
-    island_shape_sub: "Floating pill or top-edge flush macOS-style notch",
+    island_shape_sub: "Floating pill or top-edge flush notch",
     shape_pill: "Pill",
     shape_notch: "Notch",
     ctrl_pass_title: "Ctrl + Hover Click-Through",
@@ -302,6 +298,35 @@ const EN: Strings = Strings {
     focus_done: "Focus session complete!",
     perf_title: "System Monitor",
     perf_cores: "cores",
+
+    panel_clipboard: "Clipboard",
+    panel_quick: "Quick Tools",
+    clip_empty: "Copy text anywhere to see recent & pinned clips here",
+    clip_clear: "Clear",
+    clip_copied: "Copied to clipboard",
+    clip_pin: "Pin",
+    clip_unpin: "Pinned",
+    quick_mic: "Mic",
+    quick_dnd: "DND",
+    quick_shot: "Capture",
+    quick_bt: "BT",
+    quick_ghost: "Ghost",
+    quick_capture_title: "Quick Capture & Timer",
+    quick_capture_placeholder: "Type note or '10m ...' then Enter",
+    quick_save_btn: "Save",
+    quick_notes_btn: "Notes",
+    mic_muted_hud: "Microphone Muted",
+    mic_unmuted_hud: "Microphone Active",
+    note_saved_hud: "Quick note saved",
+    timer_started_hud: "Timer started",
+    download_done_hud: "Download complete",
+    clip_preview_title: "Clipboard Mini Preview",
+    clip_preview_sub: "Auto-preview HEX colors, math & EN->VI phrases",
+    live_act_title: "Live Activities",
+    live_act_sub: "Show active downloads & quick timers in pill",
+    dnd_title: "Do Not Disturb (DND)",
+    dnd_sub: "Silence Dynamic Island notification popups",
+
     web_browse_title: "Web Browsing Mode",
     web_browse_sub: "Ignore short TikTok, Facebook, Threads & Shorts clips",
     web_browse_on: "On",
@@ -315,7 +340,7 @@ const EN: Strings = Strings {
     battery_title: "Battery Indicator",
     battery_sub: "Show live laptop battery & charging in pill",
     privacy_dots_title: "Camera & Mic Privacy Dots",
-    privacy_dots_sub: "Show green/orange indicator when Cam or Mic is active",
+    privacy_dots_sub: "Show green/orange indicator (click orange dot to mute Mic)",
     notif_title: "Notification Island Popups",
     notif_sub: "Show Facebook, Instagram, Threads, Messenger & Windows alerts",
     notif_duration_title: "Notification Auto-Dismiss",
@@ -324,11 +349,11 @@ const EN: Strings = Strings {
     ghost_mode_title: "Ghost Mode (Capture Hide)",
     ghost_mode_sub: "Hide Island from OBS, Discord share & screenshots",
     startup_title: "Start with Windows",
-    startup_sub: "Launch Rustamic automatically on login",
+    startup_sub: "Launch Dynamic Island automatically on login",
     audio_output_title: "Audio Output",
     audio_no_devices: "No output devices found",
     reset_title: "Reset All Settings",
-    reset_sub: "Restore default Rustamic configuration",
+    reset_sub: "Restore default configuration",
     reset_btn: "Reset",
 
     tray_toggle: "Show / Hide",
@@ -337,7 +362,7 @@ const EN: Strings = Strings {
 };
 
 const VI: Strings = Strings {
-    app_name: "Rustamic",
+    app_name: "Dynamic Island",
     mute: "Tắt tiếng",
     source_media: "NHẠC",
     source_fallback: "YOUTUBE / NHẠC",
@@ -346,27 +371,14 @@ const VI: Strings = Strings {
     playing_windows: "Đang phát trên Windows",
     ready_sub: "Mở YouTube, Spotify hoặc Edge để tự kết nối",
 
-    studio_title: "Rustamic Studio",
-    tab_engine: "Hiệu năng & Font",
-    tab_glass: "Kính lỏng",
+    studio_title: "Cài đặt Island",
+    tab_engine: "Chuyển động & Chữ",
+    tab_glass: "Giao diện & Kính",
     tab_island: "Hành vi Island",
 
-    trim_ram: "Dọn RAM",
-    auto: "Tự động",
-    target_fps_title: "Tần số quét mục tiêu",
-    ram_mode_title: "Chế độ RAM",
-    ram_mode_sub: "Tự giải phóng RAM khi chờ",
-    ram_ultra: "Siêu nhẹ",
-    ram_balanced: "Cân bằng",
-    ram_perf: "Hiệu năng",
     anim_speed_title: "Tốc độ chuyển động",
-    vsync_title: "VSync & Hiệu ứng",
-    vsync_sub: "VSync khóa mượt theo Hz màn hình",
-    pill_uncap: "Mở khóa",
-    pill_vsync: "VSync",
-    pill_no_anim: "Tắt động",
-    pill_smooth: "Mượt",
-    pill_fps: "FPS",
+    reduce_motion_title: "Giảm chuyển động",
+    reduce_motion_sub: "Tắt hiệu ứng co giãn lò xo để phản hồi tức thì",
     font_render_title: "Hiển thị chữ",
     font_render_sub: "Khử răng cưa DirectWrite gốc",
     sharp_crisp: "Sắc nét",
@@ -377,15 +389,16 @@ const VI: Strings = Strings {
     font_scale_title: "Cỡ chữ",
     font_weight_title: "Độ đậm chữ",
 
+    preset_github_dimmed: "GH Dimmed",
     preset_liquid: "Thủy tinh",
     preset_crystal: "Pha lê",
     preset_frosted: "Kính mờ",
     preset_smoked: "Kính khói",
-    glass_opacity_title: "Độ đục lớp kính",
+    glass_opacity_title: "Độ đục nền",
     specular_title: "Viền sáng kính",
     shadow_title: "Đổ bóng mờ",
     ambient_title: "Ánh nền theo ảnh nhạc",
-    ambient_sub: "Hòa màu & làm mờ ảnh bìa nhạc làm nền",
+    ambient_sub: "Hòa nhẹ màu ảnh bìa nhạc vào nền Island",
     accent_title: "Màu chủ đạo",
     accent_sub: "Sóng nhạc, thanh trượt & điểm nhấn",
 
@@ -458,6 +471,35 @@ const VI: Strings = Strings {
     focus_done: "Hoàn thành phiên tập trung!",
     perf_title: "Hiệu năng máy",
     perf_cores: "nhân",
+
+    panel_clipboard: "Bảng nhớ tạm",
+    panel_quick: "Tiện ích nhanh",
+    clip_empty: "Copy văn bản bất kỳ để lưu nhanh và ghim tại đây",
+    clip_clear: "Xóa",
+    clip_copied: "Đã copy vào clipboard",
+    clip_pin: "Ghim",
+    clip_unpin: "Đã ghim",
+    quick_mic: "Mic",
+    quick_dnd: "Im lặng",
+    quick_shot: "Chụp màn",
+    quick_bt: "Bluetooth",
+    quick_ghost: "Ẩn danh",
+    quick_capture_title: "Ghi chú nhanh & Hẹn giờ",
+    quick_capture_placeholder: "Nhập ghi chú hoặc '10m ...' rồi Enter",
+    quick_save_btn: "Lưu",
+    quick_notes_btn: "Mở file",
+    mic_muted_hud: "Đã tắt Mic toàn máy",
+    mic_unmuted_hud: "Đã bật Mic",
+    note_saved_hud: "Đã lưu ghi chú nhanh",
+    timer_started_hud: "Đã bật hẹn giờ",
+    download_done_hud: "Tải xuống hoàn tất",
+    clip_preview_title: "Trợ lý Clipboard nhanh",
+    clip_preview_sub: "Tự xem nhanh mã màu HEX, phép tính & dịch EN->VI",
+    live_act_title: "Hoạt động trực tiếp",
+    live_act_sub: "Hiện tiến trình tải file & đếm ngược trên Island",
+    dnd_title: "Không làm phiền (DND)",
+    dnd_sub: "Tạm ẩn toàn bộ popup thông báo trên Island",
+
     web_browse_title: "Chế độ lướt web",
     web_browse_sub: "Tự bỏ qua âm thanh lướt TikTok, Facebook, Threads, Shorts",
     web_browse_on: "Bật",
@@ -471,7 +513,7 @@ const VI: Strings = Strings {
     battery_title: "Hiển thị pin Laptop",
     battery_sub: "Hiện % pin & trạng thái sạc khi thu gọn",
     privacy_dots_title: "Chấm báo Camera & Mic",
-    privacy_dots_sub: "Hiện chấm xanh/cam khi ứng dụng dùng Cam hoặc Mic",
+    privacy_dots_sub: "Hiện chấm xanh/cam (bấm chấm cam để tắt/bật Mic)",
     notif_title: "Thông báo kiểu Dynamic Island",
     notif_sub: "Hiện thông báo Facebook, Instagram, Threads, Messenger & Windows",
     notif_duration_title: "Tự ẩn thông báo sau",
@@ -480,11 +522,11 @@ const VI: Strings = Strings {
     ghost_mode_title: "Chế độ Ẩn danh (Ghost)",
     ghost_mode_sub: "Ẩn Island khỏi chia sẻ màn hình, OBS & ảnh chụp",
     startup_title: "Khởi động cùng Windows",
-    startup_sub: "Tự động mở Rustamic khi bật máy",
+    startup_sub: "Tự động mở Dynamic Island khi bật máy",
     audio_output_title: "Thiết bị phát âm thanh",
     audio_no_devices: "Không tìm thấy loa / tai nghe",
     reset_title: "Khôi phục mặc định",
-    reset_sub: "Đưa toàn bộ cài đặt Rustamic về ban đầu",
+    reset_sub: "Đưa toàn bộ cài đặt về ban đầu",
     reset_btn: "Đặt lại",
 
     tray_toggle: "Hiện / Ẩn",
@@ -492,183 +534,10 @@ const VI: Strings = Strings {
     tray_quit: "Thoát",
 };
 
-const ZH: Strings = Strings {
-    app_name: "Rustamic",
-    mute: "静音",
-    source_media: "媒体",
-    source_fallback: "YOUTUBE / 媒体",
-    now_playing: "正在播放",
-    ready_title: "等待播放音乐",
-    playing_windows: "正在 Windows 上播放",
-    ready_sub: "打开 YouTube、Spotify 或 Edge 自动连接",
-
-    studio_title: "Rustamic 设置",
-    tab_engine: "性能与字体",
-    tab_glass: "液态玻璃",
-    tab_island: "灵动岛设置",
-
-    trim_ram: "释放内存",
-    auto: "自动",
-    target_fps_title: "目标刷新率",
-    ram_mode_title: "内存模式",
-    ram_mode_sub: "空闲时自动释放内存",
-    ram_ultra: "超低",
-    ram_balanced: "均衡",
-    ram_perf: "性能",
-    anim_speed_title: "动画速度",
-    vsync_title: "垂直同步与动效",
-    vsync_sub: "垂直同步锁定显示器原生刷新率",
-    pill_uncap: "不限帧",
-    pill_vsync: "垂直同步",
-    pill_no_anim: "无动画",
-    pill_smooth: "流畅",
-    pill_fps: "帧率",
-    font_render_title: "字体渲染",
-    font_render_sub: "原生 DirectWrite 抗锯齿",
-    sharp_crisp: "清晰",
-    sharp_smooth: "平滑",
-    sharp_native: "原生",
-    font_family_title: "字体样式",
-    font_family_sub: "选择界面显示字体",
-    font_scale_title: "字体缩放",
-    font_weight_title: "字体粗细",
-
-    preset_liquid: "液态",
-    preset_crystal: "水晶",
-    preset_frosted: "磨砂",
-    preset_smoked: "烟熏",
-    glass_opacity_title: "玻璃透明度",
-    specular_title: "高光边框",
-    shadow_title: "柔和阴影",
-    ambient_title: "专辑封面氛围光",
-    ambient_sub: "根据当前播放封面柔化背景光",
-    accent_title: "主题强调色",
-    accent_sub: "频谱、滑块与高亮颜色",
-
-    align_title: "灵动岛位置",
-    align_sub: "随意拖动灵动岛或选择预设位置",
-    align_taskbar: "任务栏",
-    align_left: "左上",
-    align_center: "顶部",
-    align_right: "右上",
-    hover_open_title: "悬停自动展开",
-    hover_open_sub: "鼠标移入灵动岛时平滑展开",
-    hover_delay_title: "悬停展开延迟",
-    instant_collapse_title: "移出立即收起",
-    instant_collapse_sub: "鼠标移出边界后立即收起 (0ms)",
-    auto_collapse_title: "自动收起延迟",
-    auto_collapse_manual: "仅手动收起",
-    auto_collapse_sub: "鼠标移出后的等待时间",
-    scale_title: "灵动岛缩放",
-    lyrics_title: "实时同步歌词",
-    lyrics_sub: "支持 Spotify、Apple Music 与 YouTube 同步歌词",
-    lyrics_icon: "图标",
-    lyrics_style_title: "收起歌词布局",
-    lyrics_style_sub: "显示行数 (1-3) 与自适应弹性宽度",
-    lyrics_width_dyn: "自适应",
-    lyrics_width_fixed: "固定宽",
-    lyrics_align_title: "歌词对齐方式",
-    lyrics_align_sub: "设置歌词左对齐、居中或右对齐",
-    lyrics_align_left: "左对齐",
-    lyrics_align_center: "居中",
-    lyrics_align_right: "右对齐",
-    lyrics_trans_title: "歌词切换动效 (单行)",
-    lyrics_trans_sub: "单行模式切换歌词的过渡动画",
-    trans_fade: "淡入",
-    trans_slide: "滑动",
-    trans_karaoke: "卡拉OK",
-    trans_none: "关闭",
-    lyrics_speed_title: "歌词切换速度",
-    lyrics_offset_title: "歌词同步微调",
-    lyrics_bt_offset_title: "蓝牙歌词微调",
-    lyrics_bt_auto_title: "蓝牙耳机自动歌词偏移",
-    lyrics_bt_auto_sub: "连接蓝牙音频设备时自动切换歌词延迟补偿",
-    viz_style_title: "音频频谱样式",
-    viz_style_sub: "实时 WASAPI 音频频谱或轻量经典律动",
-    viz_bars: "实时频谱",
-    viz_pulse: "脉动光球",
-    viz_classic: "经典",
-    progress_style_title: "进度条样式",
-    progress_style_sub: "播放时动态波浪进度条或极简细条",
-    prog_wavy: "波浪",
-    prog_slim: "极简",
-    island_shape_title: "灵动岛形态",
-    island_shape_sub: "悬浮胶囊或贴合屏幕顶部的刘海形态",
-    shape_pill: "胶囊",
-    shape_notch: "刘海",
-    ctrl_pass_title: "按住 Ctrl 鼠标穿透",
-    ctrl_pass_sub: "悬停时按住 Ctrl 半透明穿透点击底层窗口",
-    auto_hide_edge_title: "顶部边缘自动隐藏",
-    auto_hide_edge_sub: "空闲时收起至屏幕顶部边缘，悬停边缘即可滑出显示",
-    magnetic_snap_title: "拖动磁吸对齐",
-    magnetic_snap_sub: "拖动时自动吸附至顶部居中、四角与屏幕边缘",
-    sys_huds_title: "系统弹窗 (大小写/亮度/蓝牙)",
-    sys_huds_sub: "显示大小写锁定、屏幕亮度与蓝牙/USB设备提示",
-    shelf_title: "文件中转站",
-    shelf_empty: "将文件拖到灵动岛暂存，随时拖出发送",
-    shelf_clear: "清空",
-    focus_title: "专注计时器",
-    focus_start: "开始",
-    focus_pause: "暂停",
-    focus_reset: "重置",
-    focus_done: "专注时段已完成！",
-    perf_title: "系统性能",
-    perf_cores: "核",
-    web_browse_title: "网页浏览模式",
-    web_browse_sub: "自动忽略刷 TikTok、Facebook、Threads、短视频的声音",
-    web_browse_on: "开启",
-    web_browse_off: "关闭",
-    clock_title: "待机时钟",
-    clock_sub: "收起状态下显示实时时钟",
-    clock_shown: "显示",
-    clock_hidden: "隐藏",
-    sys_stats_title: "CPU 与内存监控",
-    sys_stats_sub: "在收起状态显示实时负载",
-    battery_title: "电池电量显示",
-    battery_sub: "在收起状态下显示笔记本电量与充电状态",
-    privacy_dots_title: "相机与麦克风隐私指示点",
-    privacy_dots_sub: "摄像头(绿)或麦克风(橙)启用时显示提示点",
-    notif_title: "灵动岛消息通知",
-    notif_sub: "弹出 Facebook、Instagram、Threads、Messenger 与系统通知",
-    notif_duration_title: "通知自动消失时间",
-    fullscreen_hide_title: "全屏自动隐藏",
-    fullscreen_hide_sub: "全屏游戏或观看视频时自动隐藏灵动岛",
-    ghost_mode_title: "隐身防录屏模式",
-    ghost_mode_sub: "在录屏、共享屏幕和截图中隐藏灵动岛",
-    startup_title: "开机自动启动",
-    startup_sub: "登录 Windows 时自动运行 Rustamic",
-    audio_output_title: "音频输出设备",
-    audio_no_devices: "未找到音频输出设备",
-    reset_title: "恢复默认设置",
-    reset_sub: "将所有 Rustamic 设置恢复为默认",
-    reset_btn: "重置",
-
-    tray_toggle: "显示 / 隐藏",
-    tray_studio: "设置",
-    tray_quit: "退出",
-};
-
 pub fn tr(lang: Lang) -> &'static Strings {
     match lang {
         Lang::En => &EN,
         Lang::Vi => &VI,
-        Lang::Zh => &ZH,
-    }
-}
-
-pub fn target_fps_sub(lang: Lang, configured: u32, detected: u32) -> String {
-    if configured == 0 {
-        match lang {
-            Lang::En => format!("Auto-matched to {detected}Hz monitor"),
-            Lang::Vi => format!("Tự khớp màn hình {detected}Hz"),
-            Lang::Zh => format!("自动匹配 {detected}Hz 显示器"),
-        }
-    } else {
-        match lang {
-            Lang::En => format!("Custom target: {configured}Hz (0 = Auto)"),
-            Lang::Vi => format!("Tùy chỉnh: {configured}Hz (0 = Tự động)"),
-            Lang::Zh => format!("自定义目标: {configured}Hz (0 = 自动)"),
-        }
     }
 }
 
@@ -676,7 +545,6 @@ pub fn anim_speed_sub(lang: Lang, speed: f32) -> String {
     match lang {
         Lang::En => format!("Spring snappiness ({speed:.2}x)"),
         Lang::Vi => format!("Độ nảy lò xo ({speed:.2}x)"),
-        Lang::Zh => format!("弹性动画速度 ({speed:.2}x)"),
     }
 }
 
@@ -684,7 +552,6 @@ pub fn lyrics_speed_sub(lang: Lang, speed: f32) -> String {
     match lang {
         Lang::En => format!("Sentence transition pace ({speed:.2}x)"),
         Lang::Vi => format!("Nhịp hiệu ứng đổi câu ({speed:.2}x)"),
-        Lang::Zh => format!("歌词过渡动画速度 ({speed:.2}x)"),
     }
 }
 
@@ -693,7 +560,6 @@ pub fn lyrics_offset_sub(lang: Lang, secs: f32) -> String {
     match lang {
         Lang::En => format!("Delay/advance lyrics vs audio ({sign}{secs:.1}s)"),
         Lang::Vi => format!("Tăng (+) nếu lời nhanh hơn nhạc ({sign}{secs:.1}s)"),
-        Lang::Zh => format!("调整歌词延迟/提前 ({sign}{secs:.1}s)"),
     }
 }
 
@@ -701,7 +567,6 @@ pub fn font_scale_sub(lang: Lang, pct: f32) -> String {
     match lang {
         Lang::En => format!("DirectWrite vector scale ({pct:.0}%)"),
         Lang::Vi => format!("Tỷ lệ chữ vector ({pct:.0}%)"),
-        Lang::Zh => format!("矢量字体缩放 ({pct:.0}%)"),
     }
 }
 
@@ -709,7 +574,6 @@ pub fn font_weight_sub(lang: Lang, w: u16) -> String {
     match lang {
         Lang::En => format!("Stroke weight ({w})"),
         Lang::Vi => format!("Độ dày nét chữ ({w})"),
-        Lang::Zh => format!("笔画粗细 ({w})"),
     }
 }
 
@@ -717,7 +581,6 @@ pub fn glass_opacity_sub(lang: Lang, pct: f32) -> String {
     match lang {
         Lang::En => format!("Translucency balance ({pct:.0}%)"),
         Lang::Vi => format!("Cân bằng độ trong suốt ({pct:.0}%)"),
-        Lang::Zh => format!("通透度平衡 ({pct:.0}%)"),
     }
 }
 
@@ -725,7 +588,6 @@ pub fn specular_sub(lang: Lang, pct: f32) -> String {
     match lang {
         Lang::En => format!("Glass border highlight ({pct:.0}%)"),
         Lang::Vi => format!("Độ bóng cạnh viền ({pct:.0}%)"),
-        Lang::Zh => format!("边缘高光强度 ({pct:.0}%)"),
     }
 }
 
@@ -734,13 +596,11 @@ pub fn shadow_sub(lang: Lang, pct: f32) -> String {
         match lang {
             Lang::En => "Off (no drop shadow)".to_string(),
             Lang::Vi => "Tắt (không có bóng)".to_string(),
-            Lang::Zh => "已关闭 (无阴影)".to_string(),
         }
     } else {
         match lang {
             Lang::En => format!("Smooth diffused blur ({pct:.0}%)"),
             Lang::Vi => format!("Bóng mờ mịn không viền ({pct:.0}%)"),
-            Lang::Zh => format!("柔和弥散阴影 ({pct:.0}%)"),
         }
     }
 }
@@ -749,7 +609,6 @@ pub fn hover_delay_sub(lang: Lang, ms: u32) -> String {
     match lang {
         Lang::En => format!("Wait before expanding ({ms}ms)"),
         Lang::Vi => format!("Chờ trước khi mở ({ms}ms)"),
-        Lang::Zh => format!("展开前等待时间 ({ms}ms)"),
     }
 }
 
@@ -757,7 +616,6 @@ pub fn island_scale_sub(lang: Lang, pct: f32) -> String {
     match lang {
         Lang::En => format!("Crisp Direct2D vector zoom ({pct:.0}%)"),
         Lang::Vi => format!("Phóng to/thu nhỏ sắc nét ({pct:.0}%)"),
-        Lang::Zh => format!("矢量清晰缩放 ({pct:.0}%)"),
     }
 }
 
@@ -765,6 +623,5 @@ pub fn notif_duration_sub(lang: Lang, secs: u32) -> String {
     match lang {
         Lang::En => format!("Auto-dismiss notification banner after {secs}s"),
         Lang::Vi => format!("Tự bỏ qua banner thông báo sau {secs} giây"),
-        Lang::Zh => format!("{secs} 秒后自动关闭通知横幅"),
     }
 }

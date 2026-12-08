@@ -1,6 +1,8 @@
-﻿use crate::{audio, config, i18n, lyrics, media, notifications, perf, system, tray};
+use crate::{audio, clipboard, config, i18n, live_activity, lyrics, media, notifications, perf, system, tray};
 use crate::audio::{AudioDevice, AudioSpectrum, VolumeState};
+use crate::clipboard::ClipPreview;
 use crate::config::AppConfig;
+use crate::live_activity::LiveActivityController;
 use crate::lyrics::LyricsController;
 use crate::media::{MediaCommand, MediaController};
 use crate::notifications::{NotifWake, NotificationController};
@@ -39,8 +41,8 @@ use windows::Win32::UI::Input::{
     RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, VK_CAPITAL, VK_CONTROL, VK_NUMLOCK,
-    VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey,
+    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CAPITAL, VK_CONTROL, VK_NUMLOCK, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -54,8 +56,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
     SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_COMMAND,
-    WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_INPUT,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLIPBOARDUPDATE, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DROPFILES, WM_HOTKEY, WM_INPUT,
     WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
     WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -74,7 +77,13 @@ const WM_APP_LYRICS: u32 = WM_APP + 8;
 const WM_APP_REVEAL: u32 = WM_APP + 9;
 const WM_APP_TRAY_MENU: u32 = WM_APP + 10;
 const WM_APP_FOREGROUND_CHECK: u32 = WM_APP + 11;
+const WM_APP_CLIP_TRANSLATE: u32 = WM_APP + 12;
+const WM_APP_LIVE_ACTIVITY: u32 = WM_APP + 13;
 const WM_CONTEXTMENU: u32 = 0x007B;
+
+const HOTKEY_MIC_MUTE: i32 = 1;
+const HOTKEY_QUICK_CAPTURE: i32 = 2;
+const HOTKEY_TOGGLE_ISLAND: i32 = 3;
 
 const SINGLE_INSTANCE_MUTEX_NAME: PCWSTR = w!("Local\\Rustamic_DynamicRust_SingleInstance_v1");
 
@@ -369,6 +378,8 @@ struct AppContext {
     lyrics_ctrl: LyricsController,
     notif_ctrl: NotificationController,
     sys_ctrl: SystemController,
+    live_ctrl: LiveActivityController,
+    clip_translate_latest: Arc<Mutex<Option<ClipPreview>>>,
     volume_latest: Arc<Mutex<VolumeState>>,
     audio_devices_latest: Arc<Mutex<Vec<AudioDevice>>>,
     spectrum: AudioSpectrum,
@@ -1236,6 +1247,7 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 def.start_with_windows = false;
                 let _ = config::save_config(&def);
                 ctx.ui.config = def;
+                ctx.ui.clipboard_history.pinned.clear();
                 apply_ghost_mode(ctx.hwnd, false);
                 ctx.sys_ctrl
                     .active_flag
@@ -1261,7 +1273,38 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 refresh_monitor_hz(ctx);
                 sync_timers(ctx);
             }
+            UiEffect::ToggleMicMute => toggle_mic_mute_ctx(ctx),
+            UiEffect::CopyClipText(text) => {
+                ctx.ui.clipboard_history.ignore_next = Some(text.clone());
+                let _ = clipboard::write_clipboard_text(&text);
+            }
+            UiEffect::TriggerScreenshot => {
+                system::open_file_path("ms-screenclip:");
+            }
+            UiEffect::OpenBluetooth => {
+                system::open_file_path("ms-settings:bluetooth");
+            }
+            UiEffect::SaveQuickNote(text) => {
+                let _ = live_activity::append_quick_note(&ctx.ui.config.notes_path, &text);
+            }
+            UiEffect::OpenNotesFile => {
+                let path = live_activity::resolve_notes_path(&ctx.ui.config.notes_path);
+                if !path.exists() {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&path, "# Dynamic Island Notes\n\n");
+                }
+                system::open_file_path(&path.to_string_lossy());
+            }
         }
+    }
+}
+
+fn toggle_mic_mute_ctx(ctx: &mut AppContext) {
+    if let Ok(muted) = audio::toggle_mic_mute() {
+        ctx.ui.mic_muted = muted;
+        ctx.ui.on_system_hud(SystemHudKind::MicMute(muted));
     }
 }
 
@@ -1622,6 +1665,94 @@ unsafe extern "system" fn wnd_proc(
             });
             LRESULT(0)
         }
+        WM_CLIPBOARDUPDATE => {
+            with_ctx(|ctx| {
+                if let Some(text) = clipboard::read_clipboard_text() {
+                    let is_new = ctx.ui.clipboard_history.push_copied(text.clone());
+                    ctx.ui.dirty = true;
+                    if is_new && ctx.ui.config.show_clipboard_preview {
+                        if let Some(preview) = clipboard::analyze_local_clip(&text) {
+                            ctx.ui.on_clipboard_preview(preview);
+                        } else {
+                            clipboard::spawn_translate_preview(
+                                text,
+                                ctx.hwnd.0 as isize,
+                                WM_APP_CLIP_TRANSLATE,
+                                ctx.clip_translate_latest.clone(),
+                            );
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_CLIP_TRANSLATE => {
+            with_ctx(|ctx| {
+                let preview = ctx
+                    .clip_translate_latest
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take());
+                if let Some(p) = preview {
+                    ctx.ui.on_clipboard_preview(p);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_LIVE_ACTIVITY => {
+            with_ctx(|ctx| {
+                let update = ctx
+                    .live_ctrl
+                    .latest
+                    .lock()
+                    .ok()
+                    .map(|mut g| (g.active.clone(), g.completed_title.take()));
+                if let Some((active, completed)) = update {
+                    ctx.ui.live_download = active;
+                    if let Some(name) = completed {
+                        ctx.ui.on_system_hud(SystemHudKind::DownloadDone(name));
+                    }
+                    ctx.ui.dirty = true;
+                }
+            });
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let id = wparam.0 as i32;
+            with_ctx(|ctx| match id {
+                HOTKEY_MIC_MUTE => toggle_mic_mute_ctx(ctx),
+                HOTKEY_QUICK_CAPTURE => {
+                    if !ctx.visible || ctx.hidden_by_fullscreen {
+                        let _ = ShowWindow(ctx.hwnd, SW_SHOWNOACTIVATE);
+                        ctx.visible = true;
+                        ctx.hidden_by_fullscreen = false;
+                    }
+                    ctx.ui.open_quick_capture();
+                    set_click_through(ctx.hwnd, false);
+                    ctx.click_through = false;
+                    set_window_focusable(ctx.hwnd, true);
+                    ensure_above_taskbar(ctx.hwnd, true);
+                    arm_topmost_burst(ctx);
+                    sync_timers(ctx);
+                }
+                HOTKEY_TOGGLE_ISLAND => {
+                    ctx.visible = !ctx.visible;
+                    ctx.hidden_by_fullscreen = false;
+                    let _ = ShowWindow(
+                        ctx.hwnd,
+                        if ctx.visible {
+                            SW_SHOWNOACTIVATE
+                        } else {
+                            SW_HIDE
+                        },
+                    );
+                    ctx.ui.dirty = true;
+                    sync_timers(ctx);
+                }
+                _ => {}
+            });
+            LRESULT(0)
+        }
         WM_APP_STATS => {
             with_ctx(|ctx| {
                 if let Ok(s) = ctx.sys_ctrl.latest.lock() {
@@ -1941,6 +2072,12 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DESTROY => {
+            clipboard::remove_clipboard_listener(hwnd);
+            unsafe {
+                let _ = UnregisterHotKey(hwnd, HOTKEY_MIC_MUTE);
+                let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_CAPTURE);
+                let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ISLAND);
+            }
             set_window_owner(hwnd, HWND::default());
             PostQuitMessage(0);
             LRESULT(0)
@@ -2115,6 +2252,15 @@ pub fn run() {
         initial_cfg.show_battery,
         initial_cfg.show_privacy_dots,
     );
+    let live_ctrl = live_activity::start_live_activity_service(hwnd_raw, WM_APP_LIVE_ACTIVITY);
+    let clip_translate_latest = Arc::new(Mutex::new(None));
+    clipboard::install_clipboard_listener(hwnd);
+    unsafe {
+        let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
+        let _ = RegisterHotKey(hwnd, HOTKEY_MIC_MUTE, mods, 0x4D); // Ctrl+Shift+M
+        let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_CAPTURE, mods, 0x4E); // Ctrl+Shift+N
+        let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_ISLAND, mods, 0x49); // Ctrl+Shift+I
+    }
     let volume_latest = Arc::new(Mutex::new(VolumeState::default()));
     let audio_devices_latest = Arc::new(Mutex::new(Vec::<AudioDevice>::new()));
     audio::start_volume_monitor(
@@ -2126,6 +2272,7 @@ pub fn run() {
     );
 
     let mut ui_state = UiState::new(initial_cfg.clone(), hw_profile);
+    ui_state.mic_muted = audio::get_mic_muted().unwrap_or(false);
     ui_state.set_anchor(init_expand_up, init_align);
     let wm_taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let tray_icon = TrayIcon::new(hwnd, WM_APP_TRAY);
@@ -2152,6 +2299,8 @@ pub fn run() {
             lyrics_ctrl,
             notif_ctrl,
             sys_ctrl,
+            live_ctrl,
+            clip_translate_latest,
             volume_latest,
             audio_devices_latest,
             spectrum,
