@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use crate::system::SystemController;
 use crate::tray::{TrayIcon, CMD_OPEN_STUDIO, CMD_QUIT, CMD_TOGGLE_VISIBLE};
+use crate::piewheel_link;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
 use crate::ui::{SystemHudKind, UiEffect, UiState, BOTTOM_PAD, CANVAS_H, CANVAS_W};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -417,6 +420,8 @@ struct AppContext {
     tray: TrayIcon,
     visible: bool,
     hidden_by_fullscreen: bool,
+    /// PieWheel đang dùng clipboard tạm → bỏ qua `WM_CLIPBOARDUPDATE` tới mốc này.
+    clip_quiet_until: Option<Instant>,
 }
 
 thread_local! {
@@ -1290,7 +1295,11 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 }
             }
             UiEffect::TriggerScreenshot => {
-                system::open_file_path("ms-screenclip:");
+                // Ưu tiên SnapLens của PieWheel (OCR / QR / ghim ảnh / bóc bảng);
+                // không có PieWheel thì dùng Snipping Tool của Windows.
+                if !piewheel_link::request_snaplens(ctx.hwnd) {
+                    system::open_file_path("ms-screenclip:");
+                }
             }
             UiEffect::OpenBluetooth => {
                 system::open_file_path("ms-settings:bluetooth");
@@ -1676,8 +1685,48 @@ unsafe extern "system" fn wnd_proc(
             });
             LRESULT(0)
         }
+        WM_COPYDATA => {
+            let cds = lparam.0 as *const COPYDATASTRUCT;
+            if cds.is_null() {
+                return LRESULT(0);
+            }
+            let cds = &*cds;
+            if cds.dwData != piewheel_link::MAGIC
+                || cds.lpData.is_null()
+                || cds.cbData as usize > piewheel_link::MAX_BYTES
+            {
+                return LRESULT(0);
+            }
+            let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+            let Some(msg) = piewheel_link::parse(bytes) else {
+                return LRESULT(0);
+            };
+            let handled = with_ctx(|ctx| match msg {
+                piewheel_link::Msg::Notify { title, body, error } => {
+                    // Island đang ẩn → trả 0 để PieWheel tự hiện balloon ở khay.
+                    if !ctx.visible || ctx.hidden_by_fullscreen {
+                        return false;
+                    }
+                    ctx.ui
+                        .on_system_hud(SystemHudKind::PieWheel { title, body, error });
+                    ctx.ui.dirty = true;
+                    true
+                }
+                piewheel_link::Msg::ClipQuiet { ms } => {
+                    ctx.clip_quiet_until =
+                        Some(Instant::now() + std::time::Duration::from_millis(ms));
+                    true
+                }
+            })
+            .unwrap_or(false);
+            LRESULT(handled as isize)
+        }
         WM_CLIPBOARDUPDATE => {
             with_ctx(|ctx| {
+                // PieWheel đang copy/dán tạm (Text Tools…) → không ghi lịch sử, không hiện preview.
+                if ctx.clip_quiet_until.is_some_and(|t| Instant::now() < t) {
+                    return;
+                }
                 if let Some(text) = clipboard::read_clipboard_text() {
                     let is_new = ctx.ui.clipboard_history.push_copied(text.clone());
                     ctx.ui.dirty = true;
@@ -2271,6 +2320,13 @@ pub fn run() {
         let _ = RegisterHotKey(hwnd, HOTKEY_MIC_MUTE, mods, 0x4D); // Ctrl+Shift+M
         let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_CAPTURE, mods, 0x4E); // Ctrl+Shift+N
         let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_ISLAND, mods, 0x49); // Ctrl+Shift+I
+        // Cho PieWheel gửi WM_COPYDATA kể cả khi Island chạy quyền Admin (UIPI).
+        let _ = windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
+            hwnd,
+            WM_COPYDATA,
+            windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW,
+            None,
+        );
     }
     let volume_latest = Arc::new(Mutex::new(VolumeState::default()));
     let audio_devices_latest = Arc::new(Mutex::new(Vec::<AudioDevice>::new()));
@@ -2349,6 +2405,7 @@ pub fn run() {
             tray: tray_icon,
             visible: true,
             hidden_by_fullscreen: false,
+            clip_quiet_until: None,
         };
         sync_timers(&mut ctx);
         *cell.borrow_mut() = Some(ctx);

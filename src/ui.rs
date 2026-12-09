@@ -53,6 +53,12 @@ pub enum SystemHudKind {
     ClipMath { expr: String, result: String },
     ClipTranslate { translated: String },
     DownloadDone(String),
+    /// Thông báo từ PieWheel (nộp bài, OCR, ghim ảnh…) — xem `piewheel_link`.
+    PieWheel {
+        title: String,
+        body: String,
+        error: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -720,6 +726,8 @@ impl UiState {
             SystemHudKind::ClipColor { .. }
             | SystemHudKind::ClipMath { .. }
             | SystemHudKind::ClipTranslate { .. } => 3800,
+            SystemHudKind::PieWheel { error: true, .. } => 4200,
+            SystemHudKind::PieWheel { .. } => 3000,
             SystemHudKind::FocusComplete
             | SystemHudKind::DeviceConnected(_)
             | SystemHudKind::DeviceDisconnected(_)
@@ -1150,7 +1158,17 @@ impl UiState {
                         | SystemHudKind::DownloadDone(_)
                 )
             );
-            let w = if wide_hud { 340.0 } else { 276.0 };
+            let piewheel_hud = matches!(
+                self.system_hud.as_ref().map(|(k, _)| k),
+                Some(SystemHudKind::PieWheel { .. })
+            );
+            let w = if piewheel_hud {
+                400.0
+            } else if wide_hud {
+                340.0
+            } else {
+                276.0
+            };
             (
                 (w * scale).min(CANVAS_W - 16.0),
                 (44.0 * scale).min(CANVAS_H - 16.0),
@@ -4826,6 +4844,37 @@ impl UiState {
                     rect: RectF { x: cx, y: cy, w: cw, h: ch },
                     action: WidgetAction::CopyHudText(result.clone()),
                 });
+            }
+            SystemHudKind::PieWheel { title, body, error } => {
+                let col = if *error {
+                    Rgba::u8(244, 112, 103, 0.98)
+                } else {
+                    accent
+                };
+                r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
+                if *error {
+                    r.fill_circle(icon_x, mid_y, 3.6, col);
+                } else {
+                    draw_check_icon(r, icon_x, mid_y, col);
+                }
+                let msg = match (title.is_empty(), body.is_empty()) {
+                    (false, false) => format!("{title} · {body}"),
+                    (false, true) => title.clone(),
+                    _ => body.clone(),
+                };
+                r.draw_text(
+                    &msg,
+                    cx + 38.0,
+                    cy,
+                    (cw - 52.0).max(80.0),
+                    ch,
+                    family,
+                    11.8 * fscale,
+                    700,
+                    Rgba::u8(205, 217, 229, 0.98),
+                    TextAlign::Left,
+                    crisp,
+                );
             }
             SystemHudKind::ClipTranslate { translated } => {
                 r.fill_rounded_rect(

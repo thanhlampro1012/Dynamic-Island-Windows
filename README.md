@@ -35,6 +35,21 @@
 
 ---
 
+## Kết hợp với PieWheel
+
+[PieWheel](https://github.com/thanhlampro1012/PieWheel-Windows) là radial menu cùng hệ sinh thái. Hai app chia việc để không trùng tính năng:
+
+| Việc | App đảm nhận | Cách phối hợp |
+| :--- | :--- | :--- |
+| Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | **Island** (HUD) | PieWheel gửi qua `WM_COPYDATA`; Island đang ẩn thì PieWheel tự hiện balloon ở khay. |
+| Chụp vùng màn hình | **PieWheel SnapLens** (OCR, QR, ghim ảnh, bóc bảng) | Nút *Chụp vùng* trên Island mở SnapLens; không có PieWheel thì mở Snipping Tool như cũ. |
+| Lịch sử clipboard & Mini Preview | **Island** | PieWheel báo Island tạm bỏ qua clipboard khi Text Tools copy/dán tạm → lịch sử không bị rác. |
+| Theme, màu nhấn, font | **Island** (Studio) | PieWheel tự đọc `accentColor`, `fontFamily`, `fontScale`, `fontWeight` trong `%APPDATA%\DynamicRust\config.json`. |
+
+Giao thức chi tiết: [`src/piewheel_link.rs`](src/piewheel_link.rs).
+
+---
+
 ## Phím tắt toàn cục
 
 | Phím tắt | Chức năng |

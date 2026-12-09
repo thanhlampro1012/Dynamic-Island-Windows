@@ -14,6 +14,7 @@ mod lyrics;
 mod media;
 mod notifications;
 mod perf;
+mod piewheel_link;
 mod renderer;
 mod system;
 mod tray;
