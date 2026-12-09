@@ -2,7 +2,7 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
-## [Unreleased]
+## [v1.7.0] - 2026-12-09
 
 ### Added
 - **PieWheel integration** (`src/piewheel_link.rs`): Island receives PieWheel results over `WM_COPYDATA` (`dwData = "PWHE"`, JSON v1) and shows them as a new `PieWheel` system HUD (✓ accent / red dot for errors, 400 px wide). Returns `0` while the Island is hidden so PieWheel falls back to its tray balloon.

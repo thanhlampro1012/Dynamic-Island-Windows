@@ -1,6 +1,6 @@
 [package]
 name = "dynamic-rust"
-version = "1.6.3"
+version = "1.7.0"
 description = "Dynamic Island Windows — Native Pure-Rust Liquid Glass & GitHub Dark Dimmed Dynamic Island for Windows 10/11"
 authors = ["AndrewNg (AndrewQng) <https://github.com/AndrewQng>"]
 license = "GPL-3.0-only"
