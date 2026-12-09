@@ -25,12 +25,12 @@
 ## Tính năng nổi bật
 
 - **Giao diện GitHub Dark Dimmed mặc định**: Tông `#22272e` / `#2d333b`, viền `#444c56`, chữ `#cdd9e5`, điểm nhấn `#539bf5` (vẫn có thể đổi sang các preset `Liquid`, `Crystal`, `Frosted`, `Smoked` trong Cài đặt).
-- **1-chạm Tắt/Bật Mic toàn máy (Global Mic Mute)**: Click thẳng vào chấm cam/đỏ trên Island hoặc nhấn `Ctrl+Shift+M` để mute/unmute mic tức thì khi họp Meet, Zoom, Discord.
+- **1-chạm Tắt/Bật Mic toàn máy (Global Mic Mute)**: Click thẳng vào chấm cam/đỏ trên Island (hoặc chip *Tắt/bật mic* trên vòng phụ PieWheel) để mute/unmute mic tức thì khi họp Meet, Zoom, Discord.
 - **Clipboard nhanh & Ghim sẵn**: Tự động lưu 8 mục vừa copy + danh sách ghim cố định (không cần rời cửa sổ hay mở `Win+V`).
 - **Trợ lý Clipboard (Mini Preview)**: Khi copy mã màu HEX (`#539bf5`), biểu thức toán học (`(12+8)*3`), hoặc cụm tiếng Anh ngắn → Island hiện ngay swatch màu / kết quả / bản dịch EN→VI (click để copy kết quả).
 - **Live Activity nền**: Theo dõi tiến trình tải file trong thư mục `Downloads` (`.crdownload` / `.part` / `.tmp`) và đồng hồ đếm ngược tức thì ngay trên viên thuốc.
 - **Quick Toggles 1 chạm**: Hàng nút nhanh cho **Mic**, **Không làm phiền (DND)**, **Chụp màn hình vùng chọn**, **Bluetooth Settings**, và **Ghost Mode** (ẩn khỏi OBS/chia sẻ màn hình).
-- **Quick Capture & Hẹn giờ tức thì**: Nhấn `Ctrl+Shift+N` để ghi nhanh 1 dòng vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` hoặc gõ `10m Họp nhóm` / `/t 90s` để đếm ngược ngay.
+- **Quick Capture & Hẹn giờ tức thì**: Mở từ menu khay (*Ghi chú nhanh & Hẹn giờ*), tab *Nhanh*, hoặc chip *Ghi chú nhanh* trên vòng phụ PieWheel để ghi nhanh 1 dòng vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` hoặc gõ `10m Họp nhóm` / `/t 90s` để đếm ngược ngay.
 - **Lõi điều khiển nhạc, Live Lyrics (LRCLIB + SponsorBlock), Đổi thiết bị âm thanh, Focus Timer, File Drop Shelf, CPU/RAM Monitor**: Giữ nguyên kiến trúc 100% Native Rust (Direct2D / DirectWrite / Windows.UI.Composition / WinRT SMTC / CoreAudio WASAPI).
 
 ---
@@ -44,19 +44,22 @@
 | Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | **Island** (HUD) | PieWheel gửi qua `WM_COPYDATA`; Island đang ẩn thì PieWheel tự hiện balloon ở khay. |
 | Chụp vùng màn hình | **PieWheel SnapLens** (OCR, QR, ghim ảnh, bóc bảng) | Nút *Chụp vùng* trên Island mở SnapLens; không có PieWheel thì mở Snipping Tool như cũ. |
 | Lịch sử clipboard & Mini Preview | **Island** | PieWheel báo Island tạm bỏ qua clipboard khi Text Tools copy/dán tạm → lịch sử không bị rác. |
+| Ghi chú nhanh, Tắt mic | **Island** | Vòng phụ cánh 6h của PieWheel có chip gọi sang Island (thay cho phím tắt toàn máy cũ). |
 | Theme, màu nhấn, font | **Island** (Studio) | PieWheel tự đọc `accentColor`, `fontFamily`, `fontScale`, `fontWeight` trong `%APPDATA%\DynamicRust\config.json`. |
 
 Giao thức chi tiết: [`src/piewheel_link.rs`](src/piewheel_link.rs).
 
 ---
 
-## Phím tắt toàn cục
+## Không chiếm phím tắt toàn máy
 
-| Phím tắt | Chức năng |
+Island **không đăng ký phím tắt toàn cục nào**, nên `Ctrl+Shift+N` (tab ẩn danh), `Ctrl+Shift+I` (DevTools), `Ctrl+Shift+M` (Teams/Chrome)… vẫn hoạt động bình thường trong app khác.
+
+| Việc | Cách mở |
 | :--- | :--- |
-| `Ctrl + Shift + M` | Tắt / Bật Microphone toàn máy |
-| `Ctrl + Shift + N` | Mở ô **Quick Capture & Hẹn giờ tức thì** |
-| `Ctrl + Shift + I` | Ẩn / Hiện Dynamic Island |
+| Tắt / Bật Microphone | Click chấm mic trên Island · nút *Mic* tab *Nhanh* · chip PieWheel |
+| Ghi chú nhanh & Hẹn giờ | Menu khay · tab *Nhanh* · chip PieWheel (cánh 6h) |
+| Ẩn / Hiện Island | Menu khay → *Ẩn / Hiện* |
 
 ---
 

@@ -8,6 +8,9 @@ All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 - **PieWheel integration** (`src/piewheel_link.rs`): Island receives PieWheel results over `WM_COPYDATA` (`dwData = "PWHE"`, JSON v1) and shows them as a new `PieWheel` system HUD (✓ accent / red dot for errors, 400 px wide). Returns `0` while the Island is hidden so PieWheel falls back to its tray balloon.
 - **Clipboard quiet window**: PieWheel can ask the Island to ignore `WM_CLIPBOARDUPDATE` for up to 5 s while Text Tools copy/paste temporary text, keeping Clip history and Mini Preview clean.
 
+### Removed
+- **All global hotkeys** (`Ctrl+Shift+M` mic mute, `Ctrl+Shift+N` quick capture, `Ctrl+Shift+I` show/hide). They stole common shortcuts from Chrome / Edge / VS Code / Teams. The features stay reachable from the tray menu (new *Quick Capture & Timer* item), the mic dot / *Quick* tab, and PieWheel's 6 o'clock sub-wheel chips (`quick_capture` / `mic_mute` over `WM_COPYDATA`).
+
 ### Changed
 - **Quick Toggle "Screenshot"** now opens PieWheel SnapLens (OCR / QR / pin / table) when PieWheel is running (granting it foreground via `AllowSetForegroundWindow`), falling back to `ms-screenclip:`.
 - `WM_COPYDATA` is allowed through UIPI (`ChangeWindowMessageFilterEx`) so the link works when either app runs elevated.

@@ -13,7 +13,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use crate::system::SystemController;
-use crate::tray::{TrayIcon, CMD_OPEN_STUDIO, CMD_QUIT, CMD_TOGGLE_VISIBLE};
+use crate::tray::{
+    TrayIcon, CMD_MIC_MUTE, CMD_OPEN_STUDIO, CMD_QUICK_CAPTURE, CMD_QUIT, CMD_TOGGLE_VISIBLE,
+};
 use crate::piewheel_link;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA;
@@ -44,8 +46,8 @@ use windows::Win32::UI::Input::{
     RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_CAPITAL, VK_CONTROL, VK_NUMLOCK, VK_SHIFT,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, VK_CAPITAL, VK_CONTROL, VK_NUMLOCK,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -61,7 +63,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
     WM_CLIPBOARDUPDATE, WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_HOTKEY, WM_INPUT,
+    WM_DROPFILES, WM_INPUT,
     WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
     WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -84,9 +86,6 @@ const WM_APP_CLIP_TRANSLATE: u32 = WM_APP + 12;
 const WM_APP_LIVE_ACTIVITY: u32 = WM_APP + 13;
 const WM_CONTEXTMENU: u32 = 0x007B;
 
-const HOTKEY_MIC_MUTE: i32 = 1;
-const HOTKEY_QUICK_CAPTURE: i32 = 2;
-const HOTKEY_TOGGLE_ISLAND: i32 = 3;
 
 const SINGLE_INSTANCE_MUTEX_NAME: PCWSTR = w!("Local\\Rustamic_DynamicRust_SingleInstance_v1");
 
@@ -1321,6 +1320,24 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
     }
 }
 
+/// Mở ô Ghi chú nhanh & Hẹn giờ (menu khay hoặc PieWheel gọi).
+fn open_quick_capture_ctx(ctx: &mut AppContext) {
+    if !ctx.visible || ctx.hidden_by_fullscreen {
+        unsafe {
+            let _ = ShowWindow(ctx.hwnd, SW_SHOWNOACTIVATE);
+        }
+        ctx.visible = true;
+        ctx.hidden_by_fullscreen = false;
+    }
+    ctx.ui.open_quick_capture();
+    set_click_through(ctx.hwnd, false);
+    ctx.click_through = false;
+    set_window_focusable(ctx.hwnd, true);
+    ensure_above_taskbar(ctx.hwnd, true);
+    arm_topmost_burst(ctx);
+    sync_timers(ctx);
+}
+
 fn toggle_mic_mute_ctx(ctx: &mut AppContext) {
     if let Ok(muted) = audio::toggle_mic_mute() {
         ctx.ui.mic_muted = muted;
@@ -1717,6 +1734,24 @@ unsafe extern "system" fn wnd_proc(
                         Some(Instant::now() + std::time::Duration::from_millis(ms));
                     true
                 }
+                piewheel_link::Msg::QuickCapture => {
+                    let _ = PostMessageW(
+                        ctx.hwnd,
+                        WM_COMMAND,
+                        WPARAM(CMD_QUICK_CAPTURE as usize),
+                        LPARAM(0),
+                    );
+                    true
+                }
+                piewheel_link::Msg::MicMute => {
+                    let _ = PostMessageW(
+                        ctx.hwnd,
+                        WM_COMMAND,
+                        WPARAM(CMD_MIC_MUTE as usize),
+                        LPARAM(0),
+                    );
+                    true
+                }
             })
             .unwrap_or(false);
             LRESULT(handled as isize)
@@ -1774,42 +1809,6 @@ unsafe extern "system" fn wnd_proc(
                     }
                     ctx.ui.dirty = true;
                 }
-            });
-            LRESULT(0)
-        }
-        WM_HOTKEY => {
-            let id = wparam.0 as i32;
-            with_ctx(|ctx| match id {
-                HOTKEY_MIC_MUTE => toggle_mic_mute_ctx(ctx),
-                HOTKEY_QUICK_CAPTURE => {
-                    if !ctx.visible || ctx.hidden_by_fullscreen {
-                        let _ = ShowWindow(ctx.hwnd, SW_SHOWNOACTIVATE);
-                        ctx.visible = true;
-                        ctx.hidden_by_fullscreen = false;
-                    }
-                    ctx.ui.open_quick_capture();
-                    set_click_through(ctx.hwnd, false);
-                    ctx.click_through = false;
-                    set_window_focusable(ctx.hwnd, true);
-                    ensure_above_taskbar(ctx.hwnd, true);
-                    arm_topmost_burst(ctx);
-                    sync_timers(ctx);
-                }
-                HOTKEY_TOGGLE_ISLAND => {
-                    ctx.visible = !ctx.visible;
-                    ctx.hidden_by_fullscreen = false;
-                    let _ = ShowWindow(
-                        ctx.hwnd,
-                        if ctx.visible {
-                            SW_SHOWNOACTIVATE
-                        } else {
-                            SW_HIDE
-                        },
-                    );
-                    ctx.ui.dirty = true;
-                    sync_timers(ctx);
-                }
-                _ => {}
             });
             LRESULT(0)
         }
@@ -2033,6 +2032,12 @@ unsafe extern "system" fn wnd_proc(
                         sync_timers(ctx);
                     });
                 }
+                CMD_QUICK_CAPTURE => {
+                    with_ctx(open_quick_capture_ctx);
+                }
+                CMD_MIC_MUTE => {
+                    with_ctx(toggle_mic_mute_ctx);
+                }
                 CMD_OPEN_STUDIO => {
                     with_ctx(|ctx| {
                         if !ctx.visible || ctx.hidden_by_fullscreen {
@@ -2133,11 +2138,6 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             clipboard::remove_clipboard_listener(hwnd);
-            unsafe {
-                let _ = UnregisterHotKey(hwnd, HOTKEY_MIC_MUTE);
-                let _ = UnregisterHotKey(hwnd, HOTKEY_QUICK_CAPTURE);
-                let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_ISLAND);
-            }
             set_window_owner(hwnd, HWND::default());
             PostQuitMessage(0);
             LRESULT(0)
@@ -2316,10 +2316,9 @@ pub fn run() {
     let clip_translate_latest = Arc::new(Mutex::new(None));
     clipboard::install_clipboard_listener(hwnd);
     unsafe {
-        let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-        let _ = RegisterHotKey(hwnd, HOTKEY_MIC_MUTE, mods, 0x4D); // Ctrl+Shift+M
-        let _ = RegisterHotKey(hwnd, HOTKEY_QUICK_CAPTURE, mods, 0x4E); // Ctrl+Shift+N
-        let _ = RegisterHotKey(hwnd, HOTKEY_TOGGLE_ISLAND, mods, 0x49); // Ctrl+Shift+I
+        // Không đăng ký phím tắt toàn máy (RegisterHotKey) nào: tránh cướp phím của app khác
+        // (Ctrl+Shift+N/I/M của Chrome, VS Code, Teams…). Ghi chú nhanh / Tắt mic mở từ menu khay,
+        // chấm mic trên Island, hoặc vòng phụ của PieWheel (qua WM_COPYDATA).
         // Cho PieWheel gửi WM_COPYDATA kể cả khi Island chạy quyền Admin (UIPI).
         let _ = windows::Win32::UI::WindowsAndMessaging::ChangeWindowMessageFilterEx(
             hwnd,

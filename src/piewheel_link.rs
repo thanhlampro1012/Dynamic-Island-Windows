@@ -4,12 +4,14 @@
 //! - PieWheel → Island: thông báo kết quả (nộp bài, OCR, ghim ảnh…) hiện trên HUD của Island
 //!   thay cho balloon ở khay; và yêu cầu "tạm bỏ qua clipboard" khi PieWheel dùng clipboard
 //!   tạm (Text Tools, copy link…) để lịch sử Clip / Mini Preview không bị rác.
+//!   Vòng phụ của PieWheel cũng mở *Ghi chú nhanh* và *Tắt mic* của Island, thay cho phím tắt
+//!   toàn máy (Island không đăng ký `RegisterHotKey` nào để khỏi cướp phím của app khác).
 //! - Island → PieWheel: nút *Chụp vùng* gọi SnapLens của PieWheel (có OCR / QR / ghim ảnh /
 //!   bóc bảng); PieWheel không chạy thì mới mở Snipping Tool (`ms-screenclip:`).
 //! - Theme / font: PieWheel tự đọc `%APPDATA%\DynamicRust\config.json` của Island.
 //!
 //! Gói tin: `COPYDATASTRUCT.dwData` = [`MAGIC`] (`"PWHE"`), `lpData` = JSON UTF-8:
-//! `{"v":1,"app":"PieWheel","kind":"info"|"error"|"clip_quiet"|"snaplens","title":"…","body":"…","ms":1500}`.
+//! `{"v":1,"app":"PieWheel","kind":"info"|"error"|"clip_quiet"|"quick_capture"|"mic_mute"|"snaplens","title":"…","body":"…","ms":1500}`.
 //! Bên nhận trả `1` nếu đã xử lý, `0` để bên gửi tự xử lý theo cách cũ.
 
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,10 @@ pub enum Msg {
     },
     /// Bỏ qua thay đổi clipboard trong `ms` mili-giây tới.
     ClipQuiet { ms: u64 },
+    /// Mở ô Ghi chú nhanh & Hẹn giờ (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
+    QuickCapture,
+    /// Tắt / bật micro toàn máy (thay cho Ctrl+Shift+M cũ).
+    MicMute,
 }
 
 /// Gộp nhiều dòng thành 1 dòng ngắn gọn cho HUD.
@@ -93,6 +99,8 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
         "clip_quiet" => Some(Msg::ClipQuiet {
             ms: w.ms.clamp(1, MAX_QUIET_MS),
         }),
+        "quick_capture" => Some(Msg::QuickCapture),
+        "mic_mute" => Some(Msg::MicMute),
         _ => None,
     }
 }
@@ -181,6 +189,15 @@ mod tests {
             parse(br#"{"v":1,"kind":"clip_quiet","ms":999999}"#),
             Some(Msg::ClipQuiet { ms: MAX_QUIET_MS })
         );
+    }
+
+    #[test]
+    fn parses_island_commands() {
+        assert_eq!(
+            parse(br#"{"v":1,"app":"PieWheel","kind":"quick_capture"}"#),
+            Some(Msg::QuickCapture)
+        );
+        assert_eq!(parse(br#"{"v":1,"kind":"mic_mute"}"#), Some(Msg::MicMute));
     }
 
     #[test]
