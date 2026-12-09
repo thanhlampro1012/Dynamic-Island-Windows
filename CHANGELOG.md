@@ -15,6 +15,17 @@ All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 - **Quick Toggle "Screenshot"** now opens PieWheel SnapLens (OCR / QR / pin / table) when PieWheel is running (granting it foreground via `AllowSetForegroundWindow`), falling back to `ms-screenclip:`.
 - `WM_COPYDATA` is allowed through UIPI (`ChangeWindowMessageFilterEx`) so the link works when either app runs elevated.
 
+## [v1.6.3] - 2026-12-08
+
+### Changed
+- **UI polish** (`56d045e`): top 6-tab bar in the expanded Island, scrollable clipboard list with auto-paste, Quick Capture shortcuts (removed again in v1.7.0), and the full GitHub Dark Dimmed theme in Studio.
+
+## [v1.6.2] - 2026-12-08
+
+### Changed
+- **Windows specialization** (`a0626bc`): codebase specialized for Windows, with the GitHub Dark Dimmed theme and 6 productivity tools.
+- README uses the native GitHub Actions CI badge (`86d4586`).
+
 ## [v1.6.1] - 2026-12-08
 
 ### Fixed
