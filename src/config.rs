@@ -51,6 +51,8 @@ pub struct AppConfig {
     pub lock_position: bool,          // lock Island position in place (prevent accidental drag-move)
     pub auto_hide_edge: bool,         // auto-tuck pill into top screen edge when idle, reveal on hover
     pub magnetic_snap: bool,          // magnetically snap pill to top-center/corners/edges while dragging
+    pub document_filter:String,
+    pub recent_documents:Vec<std::path::PathBuf>,
     pub pinned_files: Vec<String>,    // persisted File Drop Shelf references (never copied/moved)
     pub pinned_clips: Vec<String>,    // persisted pinned clipboard snippets
     pub notes_path: String,           // optional custom path for Quick Capture markdown notes
@@ -128,6 +130,8 @@ impl Default for AppConfig {
             lock_position: false,
             auto_hide_edge: false,
             magnetic_snap: true,
+            document_filter:"all".into(),
+            recent_documents:Vec::new(),
             pinned_files: Vec::new(),
             pinned_clips: Vec::new(),
             notes_path: String::new(),

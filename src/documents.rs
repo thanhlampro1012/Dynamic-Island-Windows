@@ -22,11 +22,12 @@ use std::{
 pub struct Hit {
     pub path: PathBuf,
     pub snippet: Option<String>,
+    #[serde(default)] pub modified:u64,
 }
 
 #[derive(Debug)]
 pub enum Task {
-    Find(String),
+    Find(String,String),
     Preview { path: PathBuf, query: String },
 }
 
@@ -54,7 +55,7 @@ mod tests {
         let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
         let mut c = Client::open().unwrap();
         for query in ["cơ sở dữ liệu", "co so du lieu"] {
-            let hits = c.search(query, || true, |_| {}).unwrap();
+            let hits = c.search(query,"type:doc", || true, |_| {}).unwrap();
             let hit = hits.iter().find(|h| h.path == path).expect("indexed PDF");
             let snippet = hit.snippet.as_deref().unwrap();
             assert!(snippet.contains("cơ sở dữ liệu"), "{snippet:?}");
@@ -73,10 +74,13 @@ pub struct Panel {
     pub selected: usize,
     pub browsing: bool,
     pub preview: Option<String>,
+    pub filter:String,
+    pub stale:bool,
     pub pending: bool,
     pub error: String,
 }
 
+pub const FILTERS:[(&str,&str);6]=[("all",""),("pdf","ext:pdf"),("docx","ext:docx"),("xlsx","type:sheet"),("pptx","type:presentation"),("image","type:image")];
 pub struct Worker {
     tx: Sender<(u64, Task)>,
     latest: Arc<AtomicU64>,
@@ -103,8 +107,9 @@ impl Worker {
                     }
                     let client = client.as_mut().unwrap();
                     match task {
-                        Task::Find(query) => Ok(Output::Hits(client.search(
+                        Task::Find(query,filter) => Ok(Output::Hits(client.search(
                             &query,
+                            &filter,
                             || wanted.load(Ordering::Acquire) == id,
                             |hits| {
                                 if send.send((id, Ok(Output::Hits(hits.to_vec())))).is_ok() {
@@ -218,16 +223,16 @@ impl Client {
         Ok(client)
     }
 
-    fn hits(&mut self, query: &str, limit: u8) -> Result<Vec<Hit>, String> {
+    fn hits(&mut self, query: &str, scope:&str, limit: u8) -> Result<Vec<Hit>, String> {
         let data = self.call(
             "search",
-            json!({"query":format!("type:doc {query}"),"page_size":limit}),
+            json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{limit}}),
         )?;
         let rows: Vec<Hit> =
             serde_json::from_value(data["results"].clone()).map_err(|e| e.to_string())?;
         Ok(rows
             .into_iter()
-            .filter(|h| h.path.is_absolute())
+            .filter(|h| h.path.is_absolute() && ( !scope.is_empty() || matches!(h.path.extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),"pdf"|"doc"|"docx"|"txt"|"md"|"rtf"|"xls"|"xlsx"|"csv"|"ppt"|"pptx"|"jpg"|"jpeg"|"png"|"bmp"|"gif"|"webp"|"epub"|"odt"|"ods"|"odp")))
             .take(limit as usize)
             .collect())
     }
@@ -248,10 +253,11 @@ impl Client {
     fn search(
         &mut self,
         query: &str,
+        scope:&str,
         current: impl Fn() -> bool,
         publish: impl Fn(&[Hit]),
     ) -> Result<Vec<Hit>, String> {
-        let mut hits = self.hits(query, 3)?;
+        let mut hits = self.hits(query, scope, 6)?;
         if !hits.is_empty() && current() {
             publish(&hits);
         }
@@ -263,14 +269,14 @@ impl Client {
                 hit.snippet = self.excerpt(&hit.path, query, 96).ok();
             }
         }
-        if hits.len() == 3 || !current() {
+        if hits.len() == 6 || !current() {
             return Ok(hits);
         }
         if let Some(pattern) = accent_pattern(&query.to_ascii_lowercase()) {
             // Bound this secondary lookup for interactive typing. Verify the entire
             // accent-folded phrase before inserting any candidate from the token search.
-            for mut hit in self.hits(&format!("re:\"{pattern}\""), 6)? {
-                if !current() || hits.len() == 3 {
+            for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6)? {
+                if !current() || hits.len() == 6 {
                     break;
                 }
                 if hits.iter().any(|h| h.path == hit.path) {

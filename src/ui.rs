@@ -179,6 +179,7 @@ pub enum WidgetAction {
     TriggerScreenshot,
     OpenBluetooth,
     SubmitQuickCapture,
+    DocumentFilter(usize),
     OpenDocument(usize),
     CloseDocuments,
     OpenNotesFile,
@@ -797,7 +798,7 @@ impl UiState {
     fn open_document(&self, index: usize) -> Vec<UiEffect> {
         self.documents
             .as_ref()
-            .filter(|p| p.query == self.edit_buffer.trim())
+            .filter(|p| !p.stale && p.query == self.edit_buffer.trim())
             .and_then(|p| p.hits.get(index))
             .map(|hit| vec![UiEffect::OpenDocument(hit.path.clone())])
             .unwrap_or_default()
@@ -901,8 +902,15 @@ impl UiState {
             TextAlign::Left,
             crisp,
         );
-        let mut ry = iy + 34.0 * s;
-        for (i, hit) in p.hits.iter().enumerate() {
+        let fy=iy+32.0*s;
+        for (i,label) in [if vi {"Tất cả"} else {"All"},"PDF","Word","Excel",if vi {"Slide"}else{"Slides"},if vi {"Ảnh"}else{"Images"}].iter().enumerate(){
+            let chip=RectF{x:x+i as f32*w/6.0,y:fy,w:w/6.0-3.0,h:19.0*s};
+            r.fill_rounded_rect(chip.x,fy,chip.w,chip.h,5.0*s,if p.filter==crate::documents::FILTERS[i].0{accent.with_alpha(0.32)}else{pal.control_bg});
+            r.draw_text(label,chip.x,fy,chip.w,chip.h,family,10.5*fs,600,pal.text_primary,TextAlign::Center,crisp);
+            self.widgets.push(HitItem{rect:chip,action:WidgetAction::DocumentFilter(i)});
+        }
+        let mut ry=fy+22.0*s;
+        for (i, hit) in p.hits.iter().enumerate().skip(p.selected.saturating_sub(3)).take(4) {
             let row = RectF {
                 x,
                 y: ry,
@@ -926,10 +934,15 @@ impl UiState {
                 .and_then(|p| p.file_name())
                 .unwrap_or_default()
                 .to_string_lossy();
-            let tx = x + 8.0 * s;
-            let tw = w - 16.0 * s;
+            let days=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(hit.modified)/86400;
+            let age=if hit.modified==0{String::new()}else if vi{format!("{days} ngày trước")}else{format!("{days}d ago")};
+            let ext=hit.path.extension().unwrap_or_default().to_string_lossy().to_ascii_uppercase();
+            let badge=match ext.as_str(){"PDF"=>Rgba::u8(221,90,90,0.9),"XLSX"|"XLS"=>Rgba::u8(62,160,104,0.9),"PPTX"|"PPT"=>Rgba::u8(220,134,70,0.9),_=>accent};
+            r.draw_text(&ext,x,ry,38.0*s,row.h,family,9.5*fs,700,badge,TextAlign::Center,crisp);
+            let tx = x + 40.0 * s;
+            let tw = w - 48.0 * s;
             r.draw_text(
-                &format!("{name}   ·   {parent}"),
+                &format!("{name}   ·   {parent}   {age}"),
                 tx,
                 ry,
                 tw,
@@ -937,7 +950,7 @@ impl UiState {
                 family,
                 13.0 * fs,
                 600,
-                pal.text_primary,
+                pal.text_primary.with_alpha(if p.stale {0.5}else{1.0}),
                 TextAlign::Left,
                 crisp,
             );
@@ -970,7 +983,7 @@ impl UiState {
                     family,
                     11.5 * fs,
                     weight,
-                    color,
+                    color.with_alpha(if p.stale {0.5} else {1.0}),
                     TextAlign::Left,
                     crisp,
                 );
@@ -1391,9 +1404,9 @@ impl UiState {
                 return (
                     w,
                     (if panel.preview.is_some() || !panel.error.is_empty() {
-                        292.0
+                        158.0 + 50.0*panel.hits.len().min(4) as f32
                     } else {
-                        244.0
+                        116.0 + 50.0*panel.hits.len().clamp(1,4) as f32
                     }) * scale,
                     23.0 * scale,
                 );
@@ -2220,6 +2233,7 @@ impl UiState {
 
         if self.documents.is_some() {
             match clicked_widget.map(|(_, a)| a) {
+                Some(WidgetAction::DocumentFilter(i)) => {self.config.document_filter=crate::documents::FILTERS[i].0.into();effects.push(UiEffect::SaveConfig);self.dirty=true;},
                 Some(WidgetAction::OpenDocument(i)) => return (self.open_document(i), false),
                 Some(WidgetAction::CloseDocuments) => effects.push(UiEffect::CloseDocuments(true)),
                 _ => {
@@ -2245,7 +2259,7 @@ impl UiState {
 
         if let Some((rect, action)) = clicked_widget {
             match action {
-                WidgetAction::OpenDocument(_) | WidgetAction::CloseDocuments => {}
+                WidgetAction::DocumentFilter(_) | WidgetAction::OpenDocument(_) | WidgetAction::CloseDocuments => {}
                 WidgetAction::MediaPrev => effects.push(UiEffect::MediaCmd(MediaCommand::Previous)),
                 WidgetAction::MediaToggle => {
                     effects.push(UiEffect::MediaCmd(MediaCommand::TogglePlay))
@@ -11231,6 +11245,7 @@ mod tests {
             p.query = "c s".into();
             p.hits.push(crate::documents::Hit {
                 path: r"C:\sample.pdf".into(),
+                modified:0,
                 snippet: None,
             });
         }

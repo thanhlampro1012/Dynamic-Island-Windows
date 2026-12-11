@@ -1140,6 +1140,10 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
             }
             UiEffect::OpenDocument(path) => {
                 if system::open_file_path(&path.to_string_lossy()) {
+                    ctx.ui.config.recent_documents.retain(|p|p!=&path);
+                    ctx.ui.config.recent_documents.insert(0,path);
+                    ctx.ui.config.recent_documents.truncate(5);
+                    let _=config::save_config(&ctx.ui.config);
                     close_documents(ctx, false);
                 } else if let Some(p) = ctx.ui.documents.as_mut() {
                     p.error = if ctx.ui.config.language == "en" {
@@ -1451,11 +1455,18 @@ fn sync_documents(ctx: &mut AppContext) {
         return;
     };
     let query = ctx.ui.edit_buffer.trim();
-    if query != p.query {
+    if query != p.query || p.filter!=ctx.ui.config.document_filter {
         s.generation += 1;
         s.worker.invalidate(s.generation);
         p.query = query.to_owned();
-        p.hits.clear();
+        p.filter=ctx.ui.config.document_filter.clone();
+        p.stale = !query.is_empty();
+        if query.is_empty() {
+            p.hits=ctx.ui.config.recent_documents.iter().filter(|path|{
+            let ext=path.extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
+            match p.filter.as_str() {"pdf"|"docx"=>ext==p.filter,"xlsx"=>matches!(ext.as_str(),"xls"|"xlsx"|"ods"|"csv"),"pptx"=>matches!(ext.as_str(),"ppt"|"pptx"|"odp"),"image"=>matches!(ext.as_str(),"jpg"|"jpeg"|"png"|"gif"|"webp"|"bmp"),_=>true}
+            }).take(5).map(|path|crate::documents::Hit{path:path.clone(),snippet:None,modified:0}).collect();
+        }
         p.preview = None;
         p.selected = 0;
         p.browsing = false;
@@ -1501,7 +1512,7 @@ fn sync_documents(ctx: &mut AppContext) {
         }
         p.pending = false;
         match result {
-            Ok(Output::Hits(hits)) => p.hits = hits,
+            Ok(Output::Hits(hits)) => {p.selected=p.selected.min(hits.len().saturating_sub(1));p.hits=hits;p.stale=false;},
             Ok(Output::Preview(text)) => {
                 p.preview = Some(text)
             }
@@ -2066,7 +2077,7 @@ unsafe extern "system" fn wnd_proc(
                         if !p.query.is_empty() {
                             s.worker.request(
                                 s.generation,
-                                crate::documents::Task::Find(p.query.clone()),
+                                crate::documents::Task::Find(p.query.clone(),crate::documents::FILTERS.iter().find(|(f,_)|*f==p.filter).map_or("",|(_,s)|*s).into()),
                             );
                         }
                     }
