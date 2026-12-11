@@ -1,4 +1,6 @@
-//! One read-only Kensaku MCP session per open search panel.
+pub use crate::search_core::highlight;
+use crate::search_core::{accent_pattern,folded,read_reply};
+// One read-only Kensaku MCP session per open search panel.
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -57,7 +59,7 @@ mod tests {
             let snippet = hit.snippet.as_deref().unwrap();
             assert!(snippet.contains("cơ sở dữ liệu"), "{snippet:?}");
             assert!(c
-                .excerpt(hit, "cơ sở dữ liệu", 128)
+                .excerpt(&hit.path, "cơ sở dữ liệu", 128)
                 .unwrap()
                 .contains("cơ sở dữ liệu"));
         }
@@ -73,41 +75,6 @@ pub struct Panel {
     pub preview: Option<String>,
     pub pending: bool,
     pub error: String,
-}
-
-fn plain(c: char) -> char {
-    match c.to_lowercase().next().unwrap_or(c) {
-        'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ' | 'ặ'
-        | 'ẳ' | 'ẵ' => 'a',
-        'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => 'e',
-        'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => 'i',
-        'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ' | 'ớ' | 'ợ'
-        | 'ở' | 'ỡ' => 'o',
-        'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => 'u',
-        'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => 'y',
-        'đ' => 'd',
-        c => c,
-    }
-}
-
-/// Byte range in the original UTF-8 snippet, including combining marks.
-pub fn highlight(text: &str, query: &str) -> Option<(usize, usize)> {
-    let letters = |c: char| !('\u{300}'..='\u{36f}').contains(&c);
-    let chars: Vec<_> = text.char_indices().filter(|(_, c)| letters(*c)).collect();
-    let haystack: Vec<_> = chars.iter().map(|(_, c)| plain(*c)).collect();
-    std::iter::once(query)
-        .chain(query.split_whitespace())
-        .find_map(|q| {
-            let needle: Vec<_> = q.chars().filter(|c| letters(*c)).map(plain).collect();
-            if needle.is_empty() {
-                return None;
-            }
-            let i = haystack.windows(needle.len()).position(|s| s == needle)?;
-            Some((
-                chars[i].0,
-                chars.get(i + needle.len()).map_or(text.len(), |c| c.0),
-            ))
-        })
 }
 
 pub struct Worker {
@@ -146,13 +113,7 @@ impl Worker {
                             },
                         )?)),
                         Task::Preview { path, query } => {
-                            let data = client.call(
-                                "read_snippet",
-                                json!({"path":path,"query":query,"max_tokens":128}),
-                            )?;
-                            Ok(Output::Preview(
-                                data["text"].as_str().ok_or("Invalid snippet")?.to_owned(),
-                            ))
+                            Ok(Output::Preview(client.excerpt(&path, &query, 128)?))
                         }
                     }
                 })();
@@ -185,31 +146,6 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.invalidate(u64::MAX);
     }
-}
-
-// Match a whole indexed token. The stock Kensaku analyzer retains Vietnamese accents.
-fn accent_pattern(query: &str) -> Option<String> {
-    if !query.bytes().all(|c| c.is_ascii_alphabetic() || c == b' ') {
-        return None;
-    }
-    let word = query
-        .split_whitespace()
-        .filter(|s| s.len() >= 2 && s.contains(['a', 'd', 'e', 'i', 'o', 'u', 'y']))
-        .max_by_key(|w| w.len())?;
-    let mut regex = String::new();
-    for c in word.chars() {
-        match c {
-            'a' => regex.push_str("[aàáạảãâầấậẩẫăằắặẳẵ]"),
-            'e' => regex.push_str("[eèéẹẻẽêềếệểễ]"),
-            'i' => regex.push_str("[iìíịỉĩ]"),
-            'o' => regex.push_str("[oòóọỏõôồốộổỗơờớợởỡ]"),
-            'u' => regex.push_str("[uùúụủũưừứựửữ]"),
-            'y' => regex.push_str("[yỳýỵỷỹ]"),
-            'd' => regex.push_str("[dđ]"),
-            c => regex.push(c),
-        }
-    }
-    (regex.len() <= 512).then_some(regex)
 }
 
 struct Client {
@@ -296,10 +232,10 @@ impl Client {
             .collect())
     }
 
-    fn excerpt(&mut self, hit: &Hit, query: &str, budget: u32) -> Result<String, String> {
+    fn excerpt(&mut self, path: &std::path::Path, query: &str, budget: u32) -> Result<String, String> {
         let data = self.call(
             "read_snippet",
-            json!({"path":hit.path,"query":query,"max_tokens":budget}),
+            json!({"path":path,"query":query,"max_tokens":budget}),
         )?;
         Ok(data["text"]
             .as_str()
@@ -324,7 +260,7 @@ impl Client {
                 return Ok(vec![]);
             }
             if hit.snippet.as_deref().unwrap_or("").is_empty() {
-                hit.snippet = self.excerpt(hit, query, 96).ok();
+                hit.snippet = self.excerpt(&hit.path, query, 96).ok();
             }
         }
         if hits.len() == 3 || !current() {
@@ -340,15 +276,8 @@ impl Client {
                 if hits.iter().any(|h| h.path == hit.path) {
                     continue;
                 }
-                let text = self.excerpt(&hit, query, 1024).unwrap_or_default();
-                let phrase: String = query.chars().map(plain).collect();
-                if let Some((start, _)) = highlight(&text, query).filter(|(a, b)| {
-                    text[*a..*b]
-                        .chars()
-                        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-                        .map(plain)
-                        .eq(phrase.chars())
-                }) {
+                let text = self.excerpt(&hit.path, query, 1024).unwrap_or_default();
+                if let Some((start,_))=highlight(&text,query).filter(|(a,b)|folded(&text[*a..*b])==folded(query)) {
                     let from = text[..start]
                         .char_indices()
                         .rev()
@@ -371,20 +300,7 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         self.input.flush().map_err(|e| e.to_string())?;
-        let line = self
-            .lines
-            .recv_timeout(Duration::from_secs(8))
-            .map_err(|e| format!("Kensaku · {e}"))?;
-        let msg: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        if msg["id"] != self.id {
-            return Err("Invalid Kensaku response ID".into());
-        }
-        msg.get("result").cloned().ok_or_else(|| {
-            msg["error"]["message"]
-                .as_str()
-                .unwrap_or("Invalid Kensaku response")
-                .to_owned()
-        })
+        read_reply(&self.lines,self.id,Duration::from_secs(8))
     }
 
     fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {

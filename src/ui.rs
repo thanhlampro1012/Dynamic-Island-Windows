@@ -1390,7 +1390,7 @@ impl UiState {
             if let Some(panel) = &self.documents {
                 return (
                     w,
-                    (if panel.preview.is_some() {
+                    (if panel.preview.is_some() || !panel.error.is_empty() {
                         292.0
                     } else {
                         244.0

@@ -1503,7 +1503,7 @@ fn sync_documents(ctx: &mut AppContext) {
         match result {
             Ok(Output::Hits(hits)) => p.hits = hits,
             Ok(Output::Preview(text)) => {
-                p.preview = Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+                p.preview = Some(text)
             }
             Err(error) => {
                 p.error = if error.contains("No Kensaku index") && ctx.ui.config.language == "vi" {
@@ -1947,6 +1947,7 @@ unsafe extern "system" fn wnd_proc(
                     true
                 }
                 piewheel_link::Msg::DocumentSearch(query) => {
+                    if !ctx.visible || ctx.hidden_by_fullscreen {return false;}
                     ctx.pending_query = Some(query);
                     PostMessageW(ctx.hwnd, WM_OPEN_DOCUMENTS, WPARAM(0), LPARAM(0)).is_ok()
                 }
