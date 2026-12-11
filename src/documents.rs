@@ -76,6 +76,8 @@ pub struct Panel {
     pub preview: Option<String>,
     pub filter:String,
     pub stale:bool,
+    pub pressed:Option<(PathBuf,f32,f32)>,
+    pub dragging:bool,
     pub pending: bool,
     pub error: String,
 }

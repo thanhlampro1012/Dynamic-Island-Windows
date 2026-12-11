@@ -179,6 +179,8 @@ pub enum WidgetAction {
     TriggerScreenshot,
     OpenBluetooth,
     SubmitQuickCapture,
+    DocumentFolder(usize),
+    DocumentCopy(usize),
     DocumentFilter(usize),
     OpenDocument(usize),
     CloseDocuments,
@@ -205,6 +207,7 @@ pub enum UiEffect {
     SetFocusable(bool),
     CloseDocuments(bool),
     OpenDocument(std::path::PathBuf),
+    RevealDocument(std::path::PathBuf),
     MediaCmd(MediaCommand),
     SetVolume(u32),
     AdjustVolume(i32),
@@ -795,6 +798,10 @@ impl UiState {
         }
     }
 
+    fn document_aux(&self,index:usize,folder:bool)->Vec<UiEffect> {
+        let Some(hit)=self.documents.as_ref().filter(|p|!p.stale).and_then(|p|p.hits.get(index)) else {return vec![];};
+        if folder {vec![UiEffect::RevealDocument(hit.path.clone())]} else {vec![UiEffect::CopyClipText(hit.path.to_string_lossy().into_owned())]}
+    }
     fn open_document(&self, index: usize) -> Vec<UiEffect> {
         self.documents
             .as_ref()
@@ -993,6 +1000,14 @@ impl UiState {
                 rect: row,
                 action: WidgetAction::OpenDocument(i),
             });
+            if !p.stale && row.contains(self.mouse_x,self.mouse_y) {
+                for (n,(label,action)) in [(if vi{"Mở"}else{"Open"},WidgetAction::OpenDocument(i)),(if vi{"Thư mục"}else{"Folder"},WidgetAction::DocumentFolder(i)),(if vi{"Chép"}else{"Copy"},WidgetAction::DocumentCopy(i))].into_iter().enumerate() {
+                    let b=RectF{x:x+w-(3-n) as f32*47.0*s,y:ry,w:46.0*s,h:22.0*s};
+                    r.fill_rounded_rect(b.x,b.y,b.w,b.h,4.0*s,pal.control_bg.with_alpha(1.0));
+                    r.draw_text(label,b.x,b.y,b.w,b.h,family,10.0*fs,600,pal.text_primary,TextAlign::Center,crisp);
+                    self.widgets.push(HitItem{rect:b,action});
+                }
+            }
             ry += 50.0 * s;
         }
         let status = if !p.error.is_empty() {
@@ -2184,6 +2199,13 @@ impl UiState {
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> Vec<UiEffect> {
+        if let Some(p)=self.documents.as_mut(){
+            if p.pressed.as_ref().is_some_and(|(_,sx,sy)|(x-sx).hypot(y-sy)>6.0) {
+                let (path,_,_)=p.pressed.take().unwrap();
+                p.dragging=true;
+                return vec![UiEffect::StartFileDragOut(path.to_string_lossy().into_owned())];
+            }
+        }
         let prev_hov = if self.expanded && self.active_slider.is_none() {
             self.widgets
                 .iter()
@@ -2231,10 +2253,12 @@ impl UiState {
             .find(|w| w.rect.contains(x, y))
             .map(|w| (w.rect, w.action.clone()));
 
-        if self.documents.is_some() {
+        if let Some(p)=self.documents.as_mut() {
             match clicked_widget.map(|(_, a)| a) {
                 Some(WidgetAction::DocumentFilter(i)) => {self.config.document_filter=crate::documents::FILTERS[i].0.into();effects.push(UiEffect::SaveConfig);self.dirty=true;},
-                Some(WidgetAction::OpenDocument(i)) => return (self.open_document(i), false),
+                Some(WidgetAction::OpenDocument(i)) => {if !p.stale {if let Some(h)=p.hits.get(i) {p.selected=i;p.browsing=true;p.pressed=Some((h.path.clone(),x,y));}}}
+                Some(WidgetAction::DocumentFolder(i)) => { effects.extend(self.document_aux(i,true)); }
+                Some(WidgetAction::DocumentCopy(i)) => { effects.extend(self.document_aux(i,false)); }
                 Some(WidgetAction::CloseDocuments) => effects.push(UiEffect::CloseDocuments(true)),
                 _ => {
                     if let Some(p) = self.documents.as_mut() {
@@ -2259,7 +2283,7 @@ impl UiState {
 
         if let Some((rect, action)) = clicked_widget {
             match action {
-                WidgetAction::DocumentFilter(_) | WidgetAction::OpenDocument(_) | WidgetAction::CloseDocuments => {}
+                WidgetAction::DocumentFolder(_) | WidgetAction::DocumentCopy(_) | WidgetAction::DocumentFilter(_) | WidgetAction::OpenDocument(_) | WidgetAction::CloseDocuments => {}
                 WidgetAction::MediaPrev => effects.push(UiEffect::MediaCmd(MediaCommand::Previous)),
                 WidgetAction::MediaToggle => {
                     effects.push(UiEffect::MediaCmd(MediaCommand::TogglePlay))
@@ -2651,6 +2675,10 @@ impl UiState {
     }
 
     pub fn on_mouse_up(&mut self, x: f32) -> Vec<UiEffect> {
+        if let Some(p)=self.documents.as_mut(){
+            if let Some((path,_,_))=p.pressed.take(){if !p.stale && p.hits.get(p.selected).is_some_and(|h|h.path==path){return vec![UiEffect::OpenDocument(path)];}}
+            return vec![];
+        }
         let mut effects = Vec::new();
         if let Some((sid, rect, min, max)) = self.active_slider.take() {
             self.apply_slider_pos(sid, rect, min, max, x, &mut effects, true);
@@ -2754,7 +2782,8 @@ impl UiState {
             let p = self.documents.as_mut().unwrap();
             match ch {
                 '\x1b' => return vec![UiEffect::CloseDocuments(true)],
-                '\r' | '\n' => {
+                '\x03' | '\n' => {let i=p.selected; return self.document_aux(i,ch=='\n');}
+                '\r' => {
                     let i = p.selected;
                     return self.open_document(i);
                 }

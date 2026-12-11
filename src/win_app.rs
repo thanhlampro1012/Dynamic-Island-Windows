@@ -73,6 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 
 const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
+const TIMER_DOCUMENT_DROP:usize=0x4454;
 const TIMER_DOCUMENTS: usize = 0x4453;
 const WM_OPEN_DOCUMENTS: u32 = WM_APP + 15;
 const WM_APP_MEDIA: u32 = WM_APP + 1;
@@ -1138,6 +1139,9 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 sync_lyrics_request(ctx);
                 sync_timers(ctx);
             }
+            UiEffect::RevealDocument(path) => {
+                if std::process::Command::new("explorer.exe").arg(format!("/select,{}",path.display())).spawn().is_ok() {close_documents(ctx,false);}
+            }
             UiEffect::OpenDocument(path) => {
                 if system::open_file_path(&path.to_string_lossy()) {
                     ctx.ui.config.recent_documents.retain(|p|p!=&path);
@@ -1431,6 +1435,7 @@ fn close_documents(ctx: &mut AppContext, restore: bool) {
     unsafe {
         let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
     }
+    unsafe {let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_DROP);}
     ctx.ui.documents = None;
     ctx.ui.expanded = false;
     ctx.ui.focused_field = None;
@@ -1459,6 +1464,7 @@ fn sync_documents(ctx: &mut AppContext) {
         s.generation += 1;
         s.worker.invalidate(s.generation);
         p.query = query.to_owned();
+        p.pressed=None;
         p.filter=ctx.ui.config.document_filter.clone();
         p.stale = !query.is_empty();
         if query.is_empty() {
@@ -1806,7 +1812,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
-            with_ctx(|ctx| close_documents(ctx, false));
+            with_ctx(|ctx| {if !ctx.ui.documents.as_ref().is_some_and(|p|p.dragging){close_documents(ctx,false);}});
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
@@ -2071,7 +2077,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TIMER => {
             with_ctx(|ctx| {
-                if wparam.0 == TIMER_DOCUMENTS {
+                if wparam.0==TIMER_DOCUMENT_DROP {
+                    let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_DROP);
+                    if !ctx.ui.hovered {close_documents(ctx,false);}
+                } else if wparam.0 == TIMER_DOCUMENTS {
                     let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
                     if let (Some(s), Some(p)) = (&ctx.document_session, &ctx.ui.documents) {
                         if !p.query.is_empty() {
@@ -2842,6 +2851,7 @@ pub fn run() {
                 let _ = ReleaseCapture();
             }
             let _ = system::start_file_drag_out(&path);
+            with_ctx(|ctx|{if let Some(p)=ctx.ui.documents.as_mut(){p.dragging=false;unsafe{SetTimer(ctx.hwnd,TIMER_DOCUMENT_DROP,600,None);}}});
             with_ctx(sync_taskbar_owner);
         }
 
