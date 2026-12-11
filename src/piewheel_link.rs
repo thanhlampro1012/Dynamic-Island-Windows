@@ -11,10 +11,10 @@
 //! - Theme / font: PieWheel tự đọc `%APPDATA%\DynamicRust\config.json` của Island.
 //!
 //! Gói tin: `COPYDATASTRUCT.dwData` = [`MAGIC`] (`"PWHE"`), `lpData` = JSON UTF-8:
-//! `{"v":1,"app":"PieWheel","kind":"info"|"error"|"clip_quiet"|"quick_capture"|"mic_mute"|"snaplens"|"document_search","title":"…","body":"…","ms":1500}`.
+//! `{"v":1,"app":"PieWheel","kind":"info"|"error"|"clip_quiet"|"quick_capture"|"mic_mute"|"snaplens"|"document_search"|"prewarm","title":"…","body":"…","ms":1500}`.
 //! Bên nhận trả `1` nếu đã xử lý, `0` để bên gửi tự xử lý theo cách cũ.
 
-pub use crate::protocol::{parse, Msg, MAX_BYTES, MAGIC};
+pub use crate::protocol::{parse, Msg, MAGIC, MAX_BYTES};
 use crate::protocol::snaplens_request;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -58,4 +58,3 @@ pub fn request_snaplens(from: HWND) -> bool {
         ok.0 != 0 && result == 1
     }
 }
-

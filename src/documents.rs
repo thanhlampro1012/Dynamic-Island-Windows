@@ -1,5 +1,5 @@
 pub use crate::search_core::highlight;
-use crate::search_core::{accent_pattern,folded,read_reply};
+use crate::search_core::{accent_pattern, folded, read_reply};
 // One read-only Kensaku MCP session per open search panel.
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,12 +22,14 @@ use std::{
 pub struct Hit {
     pub path: PathBuf,
     pub snippet: Option<String>,
-    #[serde(default)] pub modified:u64,
+    #[serde(default)]
+    pub modified: u64,
 }
 
 #[derive(Debug)]
 pub enum Task {
-    Find(String,String),
+    Warm,
+    Find(String, String),
     Preview { path: PathBuf, query: String },
 }
 
@@ -53,9 +55,26 @@ mod tests {
     #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
     fn indexed_pdf_via_stdio() {
         let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
-        let mut c = Client::open().unwrap();
+        let mut c = Client::open(Duration::from_secs(8)).unwrap();
         for query in ["cơ sở dữ liệu", "co so du lieu"] {
-            let hits = c.search(query,"type:doc", || true, |_| {}).unwrap();
+            let started = std::time::Instant::now();
+            let first = std::cell::Cell::new(None);
+            let hits = c
+                .search(
+                    query,
+                    "",
+                    || true,
+                    |rows| {
+                        if first.get().is_none() && !rows.is_empty() {
+                            first.set(Some(started.elapsed()));
+                        }
+                    },
+                )
+                .unwrap();
+            eprintln!(
+                "Warm MCP first match for {query:?}: {:?}",
+                first.get().unwrap()
+            );
             let hit = hits.iter().find(|h| h.path == path).expect("indexed PDF");
             let snippet = hit.snippet.as_deref().unwrap();
             assert!(snippet.contains("cơ sở dữ liệu"), "{snippet:?}");
@@ -74,19 +93,29 @@ pub struct Panel {
     pub selected: usize,
     pub browsing: bool,
     pub preview: Option<String>,
-    pub filter:String,
-    pub stale:bool,
-    pub pressed:Option<(PathBuf,f32,f32)>,
-    pub dragging:bool,
-    pub opened:Option<std::time::Instant>,
-    pub arrived:Option<std::time::Instant>,
-    pub opening:Option<PathBuf>,
-    pub reduced:bool,
+    pub filter: String,
+    pub stale: bool,
+    pub pressed: Option<(PathBuf, f32, f32)>,
+    pub dragging: bool,
+    pub input_paint_started:Option<std::time::Instant>,
+    pub search_started: Option<std::time::Instant>,
+    pub help: Option<bool>,
+    pub opened: Option<std::time::Instant>,
+    pub arrived: Option<std::time::Instant>,
+    pub opening: Option<PathBuf>,
+    pub reduced: bool,
     pub pending: bool,
     pub error: String,
 }
 
-pub const FILTERS:[(&str,&str);6]=[("all",""),("pdf","ext:pdf"),("docx","ext:docx"),("xlsx","type:sheet"),("pptx","type:presentation"),("image","type:image")];
+pub const FILTERS: [(&str, &str); 6] = [
+    ("all", ""),
+    ("pdf", "ext:pdf"),
+    ("docx", "ext:docx"),
+    ("xlsx", "type:sheet"),
+    ("pptx", "type:presentation"),
+    ("image", "type:image"),
+];
 pub struct Worker {
     tx: Sender<(u64, Task)>,
     latest: Arc<AtomicU64>,
@@ -94,7 +123,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(timeout: Duration, wake: impl Fn() + Send + 'static) -> Self {
         let (tx, requests) = mpsc::channel();
         let (send, replies) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
@@ -109,11 +138,12 @@ impl Worker {
                 let (id, task) = request;
                 let result = (|| {
                     if client.is_none() {
-                        client = Some(Client::open()?);
+                        client = Some(Client::open(timeout)?);
                     }
                     let client = client.as_mut().unwrap();
                     match task {
-                        Task::Find(query,filter) => Ok(Output::Hits(client.search(
+                        Task::Warm => Ok(Output::Hits(Vec::new())),
+                        Task::Find(query, filter) => Ok(Output::Hits(client.search(
                             &query,
                             &filter,
                             || wanted.load(Ordering::Acquire) == id,
@@ -164,6 +194,7 @@ struct Client {
     input: ChildStdin,
     lines: Receiver<String>,
     id: u64,
+    timeout: Duration,
 }
 
 impl Drop for Client {
@@ -173,22 +204,30 @@ impl Drop for Client {
     }
 }
 
+fn cli_path() -> Option<PathBuf> {
+    env::var_os("KENSAKU_CLI")
+        .map(PathBuf::from)
+        .or_else(|| {
+            Some(env::current_exe().ok()?.with_file_name("kensaku-cli.exe")).filter(|p| p.is_file())
+        })
+        .or_else(|| {
+            env::split_paths(&env::var_os("PATH")?)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("kensaku-cli.exe"))
+                .find(|p| p.is_file())
+        })
+        .filter(|p| p.is_absolute())
+}
+
+pub fn open_kensaku() -> bool {
+    cli_path()
+        .map(|p| p.with_file_name("kensaku.exe"))
+        .filter(|p| p.is_file())
+        .is_some_and(|p| std::process::Command::new(p).spawn().is_ok())
+}
 impl Client {
-    fn open() -> Result<Self, String> {
-        let path = env::var_os("KENSAKU_CLI")
-            .map(PathBuf::from)
-            .or_else(|| {
-                Some(env::current_exe().ok()?.with_file_name("kensaku-cli.exe"))
-                    .filter(|p| p.is_file())
-            })
-            .or_else(|| {
-                env::split_paths(&env::var_os("PATH")?)
-                    .filter(|p| p.is_absolute())
-                    .map(|p| p.join("kensaku-cli.exe"))
-                    .find(|p| p.is_file())
-            })
-            .filter(|p| p.is_absolute())
-            .ok_or("kensaku-cli.exe · PATH / KENSAKU_CLI")?;
+    fn open(timeout: Duration) -> Result<Self, String> {
+        let path = cli_path().ok_or("kensaku-cli.exe · PATH / KENSAKU_CLI")?;
         let mut child = Command::new(path)
             .arg("mcp")
             .creation_flags(0x08000000)
@@ -218,6 +257,7 @@ impl Client {
             input,
             lines,
             id: 0,
+            timeout,
         };
         client.rpc("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"DynamicIsland","version":"1"}}))?;
         writeln!(
@@ -229,21 +269,75 @@ impl Client {
         Ok(client)
     }
 
-    fn hits(&mut self, query: &str, scope:&str, limit: u8) -> Result<Vec<Hit>, String> {
-        let data = self.call(
-            "search",
-            json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{limit}}),
-        )?;
-        let rows: Vec<Hit> =
-            serde_json::from_value(data["results"].clone()).map_err(|e| e.to_string())?;
-        Ok(rows
-            .into_iter()
-            .filter(|h| h.path.is_absolute() && ( !scope.is_empty() || matches!(h.path.extension().and_then(|e|e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),"pdf"|"doc"|"docx"|"txt"|"md"|"rtf"|"xls"|"xlsx"|"csv"|"ppt"|"pptx"|"jpg"|"jpeg"|"png"|"bmp"|"gif"|"webp"|"epub"|"odt"|"ods"|"odp")))
-            .take(limit as usize)
-            .collect())
+    fn hits(
+        &mut self,
+        query: &str,
+        scope: &str,
+        limit: u8,
+        current: &impl Fn() -> bool,
+    ) -> Result<Vec<Hit>, String> {
+        let mut hits = Vec::new();
+        let mut args = json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{limit}});
+        while current() {
+            let data = self.call("search", args.clone())?;
+            let rows: Vec<Hit> =
+                serde_json::from_value(data["results"].clone()).map_err(|e| e.to_string())?;
+            for h in rows {
+                if h.path.is_absolute()
+                    && (!scope.is_empty()
+                        || matches!(
+                            h.path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .as_str(),
+                            "pdf"
+                                | "doc"
+                                | "docx"
+                                | "txt"
+                                | "md"
+                                | "rtf"
+                                | "xls"
+                                | "xlsx"
+                                | "csv"
+                                | "ppt"
+                                | "pptx"
+                                | "jpg"
+                                | "jpeg"
+                                | "png"
+                                | "bmp"
+                                | "gif"
+                                | "webp"
+                                | "epub"
+                                | "odt"
+                                | "ods"
+                                | "odp"
+                        ))
+                {
+                    hits.push(h);
+                    if hits.len() == limit as usize {
+                        return Ok(hits);
+                    }
+                }
+            }
+            let Some(next) = data["next_cursor"].as_str() else {
+                break;
+            };
+            if args["cursor"] == next {
+                break;
+            }
+            args["cursor"] = json!(next);
+        }
+        Ok(hits)
     }
 
-    fn excerpt(&mut self, path: &std::path::Path, query: &str, budget: u32) -> Result<String, String> {
+    fn excerpt(
+        &mut self,
+        path: &std::path::Path,
+        query: &str,
+        budget: u32,
+    ) -> Result<String, String> {
         let data = self.call(
             "read_snippet",
             json!({"path":path,"query":query,"max_tokens":budget}),
@@ -259,20 +353,24 @@ impl Client {
     fn search(
         &mut self,
         query: &str,
-        scope:&str,
+        scope: &str,
         current: impl Fn() -> bool,
         publish: impl Fn(&[Hit]),
     ) -> Result<Vec<Hit>, String> {
-        let mut hits = self.hits(query, scope, 6)?;
+        let mut hits = self.hits(query, scope, 6, &current)?;
         if !hits.is_empty() && current() {
             publish(&hits);
         }
-        for hit in &mut hits {
+        for index in 0..hits.len() {
+            let hit = &mut hits[index];
             if !current() {
                 return Ok(vec![]);
             }
             if hit.snippet.as_deref().unwrap_or("").is_empty() {
                 hit.snippet = self.excerpt(&hit.path, query, 96).ok();
+                if current() {
+                    publish(&hits);
+                }
             }
         }
         if hits.len() == 6 || !current() {
@@ -281,7 +379,7 @@ impl Client {
         if let Some(pattern) = accent_pattern(&query.to_ascii_lowercase()) {
             // Bound this secondary lookup for interactive typing. Verify the entire
             // accent-folded phrase before inserting any candidate from the token search.
-            for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6)? {
+            for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6, &current)? {
                 if !current() || hits.len() == 6 {
                     break;
                 }
@@ -289,7 +387,9 @@ impl Client {
                     continue;
                 }
                 let text = self.excerpt(&hit.path, query, 1024).unwrap_or_default();
-                if let Some((start,_))=highlight(&text,query).filter(|(a,b)|folded(&text[*a..*b])==folded(query)) {
+                if let Some((start, _)) =
+                    highlight(&text, query).filter(|(a, b)| folded(&text[*a..*b]) == folded(query))
+                {
                     let from = text[..start]
                         .char_indices()
                         .rev()
@@ -297,6 +397,7 @@ impl Client {
                         .map_or(0, |(i, _)| i);
                     hit.snippet = Some(text[from..].chars().take(240).collect());
                     hits.push(hit);
+                    publish(&hits);
                 }
             }
         }
@@ -312,7 +413,7 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         self.input.flush().map_err(|e| e.to_string())?;
-        read_reply(&self.lines,self.id,Duration::from_secs(8))
+        read_reply(&self.lines, self.id, self.timeout)
     }
 
     fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {

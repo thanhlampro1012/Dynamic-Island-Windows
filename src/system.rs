@@ -20,7 +20,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, IDataObject, CLSCTX_ALL,
+    CoCreateInstance, CoInitializeEx, IDataObject, CLSCTX_ALL,
     COINIT_MULTITHREADED,
 };
 use windows::Win32::System::IO::DeviceIoControl;
@@ -41,7 +41,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, SetEvent,
     WaitForMultipleObjects, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{SHCreateDataObject, SHParseDisplayName, ShellExecuteW};
+use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, BHID_DataObject, IShellItem, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextW, IsIconic, IsWindowVisible, PostMessageW, GWL_STYLE, SW_SHOWNORMAL, WS_CAPTION,
@@ -761,27 +761,25 @@ impl IDropSource_Impl for ShelfDropSource_Impl {
     }
 }
 
+fn file_drag_object(path: &str) -> windows::core::Result<IDataObject> {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
+        // The filesystem handler supplies CF_HDROP to Explorer and attachment targets.
+        item.BindToHandler(None, &BHID_DataObject)
+    }
+}
+
 /// Initiates a native Windows Shell OLE drag-and-drop operation for a pinned file so users can
 /// drag files out of the Island File Shelf straight into Discord, Zalo, Chrome, or Explorer.
 pub fn start_file_drag_out(path: &str) -> bool {
     if path.trim().is_empty() || !std::path::Path::new(path).exists() {
         return false;
     }
-    let mut wide: Vec<u16> = path.encode_utf16().collect();
-    wide.push(0);
+    let Ok(obj) = file_drag_object(path) else {
+        return false;
+    };
     unsafe {
-        let mut pidl = std::ptr::null_mut();
-        if SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None).is_err()
-            || pidl.is_null()
-        {
-            return false;
-        }
-        let pidl_const = pidl as *const _;
-        let data_obj: Result<IDataObject, _> = SHCreateDataObject(None, Some(&[pidl_const]), None);
-        CoTaskMemFree(Some(pidl.cast()));
-        let Ok(obj) = data_obj else {
-            return false;
-        };
         let src: IDropSource = ShelfDropSource.into();
         let mut effect = DROPEFFECT(0);
         let hr = DoDragDrop(&obj, &src, DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
@@ -964,5 +962,33 @@ pub fn start_system_monitor(
         active_flag,
         battery_flag,
         privacy_flag,
+    }
+}
+
+#[cfg(test)]
+mod document_drag_tests {
+    use super::*;
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, CF_HDROP};
+
+    #[test]
+    fn file_drag_offers_a_shell_file_drop() {
+        let path = std::env::current_exe().unwrap();
+        unsafe {
+            OleInitialize(None).unwrap();
+            let result = file_drag_object(&path.to_string_lossy()).and_then(|object| {
+                object
+                    .QueryGetData(&FORMATETC {
+                        cfFormat: CF_HDROP.0,
+                        dwAspect: DVASPECT_CONTENT.0,
+                        lindex: -1,
+                        tymed: TYMED_HGLOBAL.0 as u32,
+                        ..Default::default()
+                    })
+                    .ok()
+            });
+            OleUninitialize();
+            result.unwrap();
+        }
     }
 }

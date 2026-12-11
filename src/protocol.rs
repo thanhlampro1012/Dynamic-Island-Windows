@@ -27,10 +27,13 @@ pub enum Msg {
         error: bool,
     },
     /// Bỏ qua thay đổi clipboard trong `ms` mili-giây tới.
-    ClipQuiet { ms: u64 },
+    ClipQuiet {
+        ms: u64,
+    },
     /// Mở ô Ghi chú nhanh & Hẹn giờ (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
     QuickCapture,
-    DocumentSearch(String),
+    Prewarm,
+    DocumentSearch(String, Option<String>),
     /// Tắt / bật micro toàn máy (thay cho Ctrl+Shift+M cũ).
     MicMute,
 }
@@ -78,6 +81,7 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
             ms: w.ms.clamp(1, MAX_QUIET_MS),
         }),
         "quick_capture" => Some(Msg::QuickCapture),
+        "prewarm" if w.app == "PieWheel" => Some(Msg::Prewarm),
         "document_search" if w.app == "PieWheel" => Some(Msg::DocumentSearch(
             w.body
                 .split_whitespace()
@@ -86,6 +90,10 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
                 .chars()
                 .take(160)
                 .collect(),
+            match w.title.as_str() {
+                "pdf" | "docx" | "xlsx" | "pptx" | "image" | "all" => Some(w.title),
+                _ => None,
+            },
         )),
         "mic_mute" => Some(Msg::MicMute),
         _ => None,
@@ -106,6 +114,24 @@ pub fn snaplens_request() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prewarm_requires_piewheel_and_filter_is_optional() {
+        for (app, expected) in [("PieWheel", Some(Msg::Prewarm)), ("Other", None)] {
+            assert_eq!(
+                parse(
+                    serde_json::json!({"app":app,"kind":"prewarm","v":1})
+                        .to_string()
+                        .as_bytes()
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            parse(br#"{"app":"PieWheel","kind":"document_search","v":1,"title":"pdf"}"#),
+            Some(Msg::DocumentSearch(String::new(), Some("pdf".into())))
+        );
+    }
 
     #[test]
     fn magic_spells_pwhe() {
@@ -145,8 +171,11 @@ mod tests {
     #[test]
     fn document_command_bounds_and_sender() {
         assert!(parse(br#"{"v":1,"app":"Other","kind":"document_search"}"#).is_none());
-        let msg=serde_json::json!({"v":1,"app":"PieWheel","kind":"document_search","body":"đ".repeat(190)});
-        assert_eq!(parse(msg.to_string().as_bytes()),Some(Msg::DocumentSearch("đ".repeat(160))));
+        let msg = serde_json::json!({"v":1,"app":"PieWheel","kind":"document_search","body":"đ".repeat(190)});
+        assert_eq!(
+            parse(msg.to_string().as_bytes()),
+            Some(Msg::DocumentSearch("đ".repeat(160), None))
+        );
     }
 
     #[test]

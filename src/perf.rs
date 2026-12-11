@@ -252,3 +252,17 @@ impl Drop for HighResTimer {
         }
     }
 }
+
+/// Opt-in interaction timings, without queries, file names or document paths.
+pub fn document_timing(event: &str, started: std::time::Instant) {
+    if let Some(path) = std::env::var_os("ISLAND_DOCUMENT_PERF_LOG") {
+        use std::io::Write;
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+        {
+            let _ = writeln!(log, "{event} {} ms", started.elapsed().as_millis());
+        }
+    }
+}

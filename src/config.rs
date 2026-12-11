@@ -43,19 +43,20 @@ pub struct AppConfig {
     pub lyrics_bt_offset_secs: f32,   // -60.0..60.0s automatic Bluetooth output sync offset
     pub auto_bt_lyrics_offset: bool,  // switch offset automatically when default output is Bluetooth
     pub song_lyrics_offsets: BTreeMap<String, f32>, // per-track saved fine-tune offset ("yt:<videoId>" or "title|artist")
-    pub visualizer_style: String,     // "bars" (WASAPI FFT) | "pulse" (beat orb) | "classic" (lightweight sine)
-    pub progress_style: String,       // "wavy" | "slim"
-    pub island_shape: String,         // "pill" | "notch" (flush top bezel)
-    pub ctrl_click_through: bool,     // hold Ctrl while hovering to pass clicks through Island
-    pub show_system_huds: bool,       // CapsLock/NumLock, laptop brightness, USB/Bluetooth device HUDs
-    pub lock_position: bool,          // lock Island position in place (prevent accidental drag-move)
-    pub auto_hide_edge: bool,         // auto-tuck pill into top screen edge when idle, reveal on hover
-    pub magnetic_snap: bool,          // magnetically snap pill to top-center/corners/edges while dragging
-    pub document_filter:String,
-    pub recent_documents:Vec<std::path::PathBuf>,
-    pub pinned_files: Vec<String>,    // persisted File Drop Shelf references (never copied/moved)
-    pub pinned_clips: Vec<String>,    // persisted pinned clipboard snippets
-    pub notes_path: String,           // optional custom path for Quick Capture markdown notes
+    pub visualizer_style: String, // "bars" (WASAPI FFT) | "pulse" (beat orb) | "classic" (lightweight sine)
+    pub progress_style: String,   // "wavy" | "slim"
+    pub island_shape: String,     // "pill" | "notch" (flush top bezel)
+    pub ctrl_click_through: bool, // hold Ctrl while hovering to pass clicks through Island
+    pub show_system_huds: bool,   // CapsLock/NumLock, laptop brightness, USB/Bluetooth device HUDs
+    pub lock_position: bool,      // lock Island position in place (prevent accidental drag-move)
+    pub auto_hide_edge: bool,     // auto-tuck pill into top screen edge when idle, reveal on hover
+    pub magnetic_snap: bool, // magnetically snap pill to top-center/corners/edges while dragging
+    pub document_timeout_ms: u64,
+    pub document_filter: String,
+    pub recent_documents: Vec<std::path::PathBuf>,
+    pub pinned_files: Vec<String>, // persisted File Drop Shelf references (never copied/moved)
+    pub pinned_clips: Vec<String>, // persisted pinned clipboard snippets
+    pub notes_path: String,        // optional custom path for Quick Capture markdown notes
     pub show_clipboard_preview: bool, // auto-preview HEX colors, math expressions, and EN->VI phrases on copy
     pub show_live_activities: bool,   // show active downloads and quick countdown timers in collapsed pill
     pub dnd_mode: bool,               // silence notification popups
@@ -130,8 +131,9 @@ impl Default for AppConfig {
             lock_position: false,
             auto_hide_edge: false,
             magnetic_snap: true,
-            document_filter:"all".into(),
-            recent_documents:Vec::new(),
+            document_timeout_ms: 8000,
+            document_filter: "all".into(),
+            recent_documents: Vec::new(),
             pinned_files: Vec::new(),
             pinned_clips: Vec::new(),
             notes_path: String::new(),

@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const CMD_TOGGLE_VISIBLE: u32 = 1001;
 pub const CMD_OPEN_STUDIO: u32 = 1002;
+pub const CMD_DOCUMENT_SEARCH: u32 = 1007;
 pub const CMD_QUIT: u32 = 1004;
 pub const CMD_QUICK_CAPTURE: u32 = 1005;
 /// Không có trong menu: chỉ PieWheel gọi qua `WM_COPYDATA` (người dùng bấm chấm mic trên Island).
@@ -37,6 +38,11 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
     let w_toggle = to_w(s.tray_toggle);
     let w_studio = to_w(s.tray_studio);
     let w_capture = to_w(s.quick_capture_title);
+    let w_search = to_w(if matches!(lang, Lang::En) {
+        "Find documents"
+    } else {
+        "Tìm tài liệu"
+    });
     let w_quit = to_w(s.tray_quit);
     let mut selected_cmd: u32 = 0;
     unsafe {
@@ -58,6 +64,12 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
                 MF_STRING,
                 CMD_OPEN_STUDIO as usize,
                 PCWSTR(w_studio.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_DOCUMENT_SEARCH as usize,
+                PCWSTR(w_search.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, PCWSTR(w_quit.as_ptr()));
