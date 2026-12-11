@@ -53,6 +53,7 @@ pub enum Msg {
     ClipQuiet { ms: u64 },
     /// Mở ô Ghi chú nhanh & Hẹn giờ (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
     QuickCapture,
+    DocumentSearch(String),
     /// Tắt / bật micro toàn máy (thay cho Ctrl+Shift+M cũ).
     MicMute,
 }
@@ -100,6 +101,15 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
             ms: w.ms.clamp(1, MAX_QUIET_MS),
         }),
         "quick_capture" => Some(Msg::QuickCapture),
+        "document_search" if w.app == "PieWheel" => Some(Msg::DocumentSearch(
+            w.body
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(160)
+                .collect(),
+        )),
         "mic_mute" => Some(Msg::MicMute),
         _ => None,
     }

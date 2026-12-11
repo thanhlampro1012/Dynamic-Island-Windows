@@ -72,6 +72,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(target_pointer_width = "64")]
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 
+const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
+const TIMER_DOCUMENTS: usize = 0x4453;
+const WM_OPEN_DOCUMENTS: u32 = WM_APP + 15;
 const WM_APP_MEDIA: u32 = WM_APP + 1;
 const WM_APP_VOLUME: u32 = WM_APP + 2;
 const WM_APP_STATS: u32 = WM_APP + 3;
@@ -421,6 +424,8 @@ struct AppContext {
     hidden_by_fullscreen: bool,
     /// PieWheel đang dùng clipboard tạm → bỏ qua `WM_CLIPBOARDUPDATE` tới mốc này.
     clip_quiet_until: Option<Instant>,
+    document_session: Option<DocumentSession>,
+    pending_query: Option<String>,
 }
 
 thread_local! {
@@ -968,8 +973,11 @@ fn evaluate_hover_from_cursor(ctx: &mut AppContext, force: bool) -> bool {
 
     let ctrl_now = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
     ctx.ctrl_held = ctrl_now;
-    let pass_through =
-        ctx.ui.config.ctrl_click_through && ctrl_now && inside && !ctx.ui.show_studio();
+    let pass_through = ctx.ui.config.ctrl_click_through
+        && ctrl_now
+        && inside
+        && !ctx.ui.show_studio()
+        && ctx.ui.documents.is_none();
     if ctx.ui.ctrl_passthrough != pass_through {
         ctx.ui.ctrl_passthrough = pass_through;
         ctx.ui.dirty = true;
@@ -1006,7 +1014,7 @@ fn set_hover_guard_ms(ctx: &mut AppContext, ms: u32) {
 }
 
 fn check_fullscreen_state(ctx: &mut AppContext) {
-    if !ctx.visible || ctx.ui.settings_open || ctx.drag.active {
+    if !ctx.visible || ctx.ui.settings_open || ctx.document_session.is_some() || ctx.drag.active {
         return;
     }
     let should_hide =
@@ -1130,6 +1138,20 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 sync_lyrics_request(ctx);
                 sync_timers(ctx);
             }
+            UiEffect::OpenDocument(path) => {
+                if system::open_file_path(&path.to_string_lossy()) {
+                    close_documents(ctx, false);
+                } else if let Some(p) = ctx.ui.documents.as_mut() {
+                    p.error = if ctx.ui.config.language == "en" {
+                        "Could not open this file. It may have moved."
+                    } else {
+                        "Không mở được tệp. Có thể tệp đã đổi vị trí."
+                    }
+                    .into();
+                    ctx.ui.dirty = true;
+                }
+            }
+            UiEffect::CloseDocuments(restore) => close_documents(ctx, restore),
             UiEffect::RepositionWindow => {
                 // Keep preset dock positions on the monitor the Island currently lives on
                 if ctx.ui.config.dock_position != "custom" {
@@ -1322,6 +1344,11 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
 
 /// Mở ô Ghi chú nhanh & Hẹn giờ (menu khay hoặc PieWheel gọi).
 fn open_quick_capture_ctx(ctx: &mut AppContext) {
+    ctx.ui.open_quick_capture();
+    reveal_input(ctx);
+}
+
+fn reveal_input(ctx: &mut AppContext) {
     if !ctx.visible || ctx.hidden_by_fullscreen {
         unsafe {
             let _ = ShowWindow(ctx.hwnd, SW_SHOWNOACTIVATE);
@@ -1329,13 +1356,165 @@ fn open_quick_capture_ctx(ctx: &mut AppContext) {
         ctx.visible = true;
         ctx.hidden_by_fullscreen = false;
     }
-    ctx.ui.open_quick_capture();
     set_click_through(ctx.hwnd, false);
     ctx.click_through = false;
     set_window_focusable(ctx.hwnd, true);
     ensure_above_taskbar(ctx.hwnd, true);
     arm_topmost_burst(ctx);
     sync_timers(ctx);
+}
+
+struct DocumentSession {
+    worker: crate::documents::Worker,
+    generation: u64,
+    preview_path: Option<std::path::PathBuf>,
+    previous: HWND,
+    point: POINT,
+}
+
+fn position_for_panel(ctx: &AppContext, dpi: f32) -> (u32, u32, bool, u8, RECT, f32) {
+    if let Some(session) = &ctx.document_session {
+        let mut cfg = ctx.ui.config.clone();
+        cfg.dock_position = "top-center".into();
+        cfg.monitor_anchor_x = Some(session.point.x);
+        cfg.monitor_anchor_y = Some(session.point.y);
+        position_window(ctx.hwnd, &cfg, dpi)
+    } else {
+        position_window(ctx.hwnd, &ctx.ui.config, dpi)
+    }
+}
+
+fn place_document_panel(ctx: &mut AppContext) {
+    let (_, _, up, align, rect, dpi) = position_for_panel(ctx, ctx.dpi);
+    ctx.win_rect = rect;
+    ctx.dpi = dpi;
+    ctx.ui.set_anchor(up, align);
+    refresh_monitor_hz(ctx);
+}
+
+fn open_documents(ctx: &mut AppContext, query: String) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = ctx.hwnd.0 as isize;
+    let previous = ctx
+        .document_session
+        .as_ref()
+        .map(|s| s.previous)
+        .unwrap_or_else(|| unsafe { GetForegroundWindow() });
+    let mut point = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut point);
+    }
+    ctx.document_session = Some(DocumentSession {
+        worker: crate::documents::Worker::start(move || unsafe {
+            let _ = PostMessageW(HWND(hwnd as *mut _), WM_APP_DOCUMENTS, WPARAM(0), LPARAM(0));
+        }),
+        generation: 0,
+        preview_path: None,
+        previous,
+        point,
+    });
+    place_document_panel(ctx);
+    ctx.ui.open_documents(query);
+    reveal_input(ctx);
+    sync_documents(ctx);
+}
+
+fn close_documents(ctx: &mut AppContext, restore: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
+    let Some(session) = ctx.document_session.take() else {
+        return;
+    };
+    unsafe {
+        let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
+    }
+    ctx.ui.documents = None;
+    ctx.ui.expanded = false;
+    ctx.ui.focused_field = None;
+    ctx.ui.edit_buffer.clear();
+    ctx.ui.edit_select_all = false;
+    ctx.ui.dirty = true;
+    set_window_focusable(ctx.hwnd, false);
+    place_document_panel(ctx);
+    if restore {
+        unsafe {
+            if GetForegroundWindow() == ctx.hwnd && IsWindow(session.previous).as_bool() {
+                let _ = SetForegroundWindow(session.previous);
+            }
+        }
+    }
+    sync_timers(ctx);
+}
+
+fn sync_documents(ctx: &mut AppContext) {
+    use crate::documents::{Output, Task};
+    let (Some(s), Some(p)) = (&mut ctx.document_session, &mut ctx.ui.documents) else {
+        return;
+    };
+    let query = ctx.ui.edit_buffer.trim();
+    if query != p.query {
+        s.generation += 1;
+        s.worker.invalidate(s.generation);
+        p.query = query.to_owned();
+        p.hits.clear();
+        p.preview = None;
+        p.selected = 0;
+        p.browsing = false;
+        p.error.clear();
+        p.pending = !query.is_empty();
+        unsafe {
+            let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
+            if p.pending {
+                SetTimer(ctx.hwnd, TIMER_DOCUMENTS, 100, None);
+            }
+        }
+        ctx.ui.dirty = true;
+    }
+    let path = p
+        .preview
+        .as_ref()
+        .and_then(|_| p.hits.get(p.selected))
+        .map(|h| h.path.clone());
+    if path != s.preview_path {
+        s.preview_path = path.clone();
+        s.generation += 1;
+        if let Some(path) = path {
+            p.error.clear();
+            p.pending = true;
+            let query = p
+                .hits
+                .get(p.selected)
+                .and_then(|h| h.snippet.as_deref())
+                .and_then(|text| {
+                    crate::documents::highlight(text, &p.query).map(|(a, b)| text[a..b].to_owned())
+                })
+                .unwrap_or_else(|| p.query.clone());
+            s.worker
+                .request(s.generation, Task::Preview { path, query });
+        } else if !p.hits.is_empty() {
+            p.pending = false;
+            p.error.clear();
+        }
+    }
+    while let Ok((id, result)) = s.worker.replies.try_recv() {
+        if id != s.generation {
+            continue;
+        }
+        p.pending = false;
+        match result {
+            Ok(Output::Hits(hits)) => p.hits = hits,
+            Ok(Output::Preview(text)) => {
+                p.preview = Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+            }
+            Err(error) => {
+                p.error = if error.contains("No Kensaku index") && ctx.ui.config.language == "vi" {
+                    "Mở Kensaku và chọn thư mục tài liệu để tạo chỉ mục.".into()
+                } else {
+                    error
+                }
+            }
+        }
+        ctx.ui.dirty = true;
+    }
 }
 
 fn toggle_mic_mute_ctx(ctx: &mut AppContext) {
@@ -1603,6 +1782,39 @@ unsafe extern "system" fn wnd_proc(
             });
             LRESULT(0)
         }
+        WM_OPEN_DOCUMENTS => {
+            with_ctx(|ctx| {
+                if let Some(q) = ctx.pending_query.take() {
+                    open_documents(ctx, q);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_DOCUMENTS => {
+            with_ctx(sync_documents);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
+            with_ctx(|ctx| close_documents(ctx, false));
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+            if wparam.0 == 0x26 || wparam.0 == 0x28 =>
+        {
+            let handled = with_ctx(|ctx| {
+                if ctx.ui.documents.is_none() {
+                    return false;
+                }
+                ctx.ui.move_document(if wparam.0 == 0x28 { 1 } else { -1 });
+                true
+            })
+            .unwrap_or(false);
+            if handled {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 with_ctx(|ctx| {
@@ -1734,6 +1946,10 @@ unsafe extern "system" fn wnd_proc(
                         Some(Instant::now() + std::time::Duration::from_millis(ms));
                     true
                 }
+                piewheel_link::Msg::DocumentSearch(query) => {
+                    ctx.pending_query = Some(query);
+                    PostMessageW(ctx.hwnd, WM_OPEN_DOCUMENTS, WPARAM(0), LPARAM(0)).is_ok()
+                }
                 piewheel_link::Msg::QuickCapture => {
                     let _ = PostMessageW(
                         ctx.hwnd,
@@ -1843,7 +2059,17 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TIMER => {
             with_ctx(|ctx| {
-                if wparam.0 == TIMER_CLOCK_ID {
+                if wparam.0 == TIMER_DOCUMENTS {
+                    let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
+                    if let (Some(s), Some(p)) = (&ctx.document_session, &ctx.ui.documents) {
+                        if !p.query.is_empty() {
+                            s.worker.request(
+                                s.generation,
+                                crate::documents::Task::Find(p.query.clone()),
+                            );
+                        }
+                    }
+                } else if wparam.0 == TIMER_CLOCK_ID {
                     // Re-arm for exact next minute boundary (:00) â€” only 1 wake/min!
                     let _ = SetTimer(ctx.hwnd, TIMER_CLOCK_ID, ms_until_next_minute(), None);
                     ctx.ui.dirty = true;
@@ -2015,6 +2241,12 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_COMMAND => {
             let cmd = (wparam.0 & 0xFFFF) as u32;
+            if matches!(
+                cmd,
+                CMD_TOGGLE_VISIBLE | CMD_OPEN_STUDIO | CMD_QUICK_CAPTURE
+            ) {
+                with_ctx(|ctx| close_documents(ctx, false));
+            }
             match cmd {
                 CMD_TOGGLE_VISIBLE => {
                     with_ctx(|ctx| {
@@ -2085,7 +2317,7 @@ unsafe extern "system" fn wnd_proc(
                 if !ctx.drag.active {
                     extend_dwm_glass_frame(ctx.hwnd);
                     let (_, _, expand_up, align, rect, actual_dpi) =
-                        position_window(ctx.hwnd, &ctx.ui.config, ctx.dpi);
+                        position_for_panel(ctx, ctx.dpi);
                     ctx.dpi = actual_dpi;
                     ctx.win_rect = rect;
                     ctx.ui.set_anchor(expand_up, align);
@@ -2107,7 +2339,7 @@ unsafe extern "system" fn wnd_proc(
                     extend_dwm_glass_frame(ctx.hwnd);
                     ctx.dpi = new_dpi;
                     let (_, _, expand_up, align, rect, actual_dpi) =
-                        position_window(ctx.hwnd, &ctx.ui.config, new_dpi);
+                        position_for_panel(ctx, new_dpi);
                     ctx.dpi = actual_dpi;
                     ctx.win_rect = rect;
                     ctx.ui.set_anchor(expand_up, align);
@@ -2405,6 +2637,8 @@ pub fn run() {
             visible: true,
             hidden_by_fullscreen: false,
             clip_quiet_until: None,
+            document_session: None,
+            pending_query: None,
         };
         sync_timers(&mut ctx);
         *cell.borrow_mut() = Some(ctx);
@@ -2437,6 +2671,7 @@ pub fn run() {
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                with_ctx(sync_documents);
             }
         }
 

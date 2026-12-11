@@ -719,14 +719,14 @@ pub fn read_laptop_brightness() -> Option<u8> {
 }
 
 /// Opens a file or folder path using the default Windows Shell handler.
-pub fn open_file_path(path: &str) {
+pub fn open_file_path(path: &str) -> bool {
     if path.trim().is_empty() {
-        return;
+        return false;
     }
     let mut wide: Vec<u16> = path.encode_utf16().collect();
     wide.push(0);
     unsafe {
-        let _ = ShellExecuteW(
+        let opened = ShellExecuteW(
             HWND::default(),
             w!("open"),
             PCWSTR(wide.as_ptr()),
@@ -734,6 +734,7 @@ pub fn open_file_path(path: &str) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+        opened.0 as isize > 32
     }
 }
 

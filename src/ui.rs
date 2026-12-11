@@ -87,6 +87,7 @@ pub enum FieldId {
     NotifDuration,
     IslandScale,
     QuickCapture,
+    DocumentQuery,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -178,6 +179,8 @@ pub enum WidgetAction {
     TriggerScreenshot,
     OpenBluetooth,
     SubmitQuickCapture,
+    OpenDocument(usize),
+    CloseDocuments,
     OpenNotesFile,
     ToggleClipPreview,
     ToggleLiveActivities,
@@ -199,6 +202,8 @@ pub enum UiEffect {
     SaveConfig,
     RepositionWindow,
     SetFocusable(bool),
+    CloseDocuments(bool),
+    OpenDocument(std::path::PathBuf),
     MediaCmd(MediaCommand),
     SetVolume(u32),
     AdjustVolume(i32),
@@ -362,6 +367,7 @@ pub struct UiState {
     pub active_slider: Option<(SliderId, RectF, f32, f32)>,
     pub focused_field: Option<FieldId>,
     pub edit_buffer: String,
+    pub documents: Option<crate::documents::Panel>,
     pub edit_select_all: bool,
     pub scroll_y: f32,
     pub max_scroll: f32,
@@ -506,6 +512,7 @@ impl UiState {
             active_slider: None,
             focused_field: None,
             edit_buffer: String::new(),
+            documents: None,
             edit_select_all: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
@@ -749,15 +756,290 @@ impl UiState {
     }
 
     pub fn open_quick_capture(&mut self) {
+        self.begin_input(FieldId::QuickCapture);
+        self.expanded_panel = ExpandedPanel::Quick;
+    }
+
+    fn begin_input(&mut self, field: FieldId) {
         self.expanded = true;
         self.settings_open = false;
         self.audio_picker_open = false;
-        self.expanded_panel = ExpandedPanel::Quick;
-        self.focused_field = Some(FieldId::QuickCapture);
+        self.focused_field = Some(field);
         self.edit_buffer.clear();
         self.edit_select_all = false;
         self.collapse_at = None;
         self.dirty = true;
+    }
+
+    pub fn open_documents(&mut self, query: String) {
+        self.begin_input(FieldId::DocumentQuery);
+        self.edit_select_all = !query.is_empty();
+        self.edit_buffer = query;
+        self.documents = Some(Default::default());
+        self.widgets.clear();
+    }
+
+    pub fn move_document(&mut self, delta: i32) {
+        if let Some(p) = self.documents.as_mut() {
+            if p.hits.is_empty() {
+                return;
+            }
+            // First arrow enters the list on its first item.
+            if p.browsing {
+                p.selected = (p.selected as i32 + delta).clamp(0, p.hits.len() as i32 - 1) as usize;
+            }
+            p.browsing = true;
+            p.preview = None;
+            self.dirty = true;
+        }
+    }
+
+    fn open_document(&self, index: usize) -> Vec<UiEffect> {
+        self.documents
+            .as_ref()
+            .filter(|p| p.query == self.edit_buffer.trim())
+            .and_then(|p| p.hits.get(index))
+            .map(|hit| vec![UiEffect::OpenDocument(hit.path.clone())])
+            .unwrap_or_default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_documents(
+        &mut self,
+        r: &mut NativeRenderer,
+        rect: RectF,
+        accent: Rgba,
+        family: &str,
+        fs: f32,
+        crisp: bool,
+    ) {
+        let pal = self.studio_palette();
+        let vi = Lang::from_code(&self.config.language) == Lang::Vi;
+        let s = self.config.scale.clamp(0.85, 1.25);
+        let x = rect.x + 14.0 * s;
+        let w = (rect.w - 28.0 * s).max(0.0);
+        let y = rect.y + 9.0 * s;
+        let p = self.documents.as_ref().unwrap();
+        let title = if vi {
+            "Tìm tài liệu"
+        } else {
+            "Find documents"
+        };
+        r.draw_text(
+            title,
+            x,
+            y,
+            w - 42.0 * s,
+            20.0 * s,
+            family,
+            13.0 * fs,
+            700,
+            pal.text_primary,
+            TextAlign::Left,
+            crisp,
+        );
+        let close = RectF {
+            x: x + w - 40.0 * s,
+            y,
+            w: 40.0 * s,
+            h: 20.0 * s,
+        };
+        r.draw_text(
+            "Esc ×",
+            close.x,
+            y,
+            close.w,
+            close.h,
+            family,
+            11.0 * fs,
+            500,
+            pal.text_secondary,
+            TextAlign::Center,
+            crisp,
+        );
+        self.widgets.push(HitItem {
+            rect: close,
+            action: WidgetAction::CloseDocuments,
+        });
+        let iy = y + 24.0 * s;
+        r.fill_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, pal.control_bg);
+        r.draw_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, 1.0, accent);
+        let input = if self.edit_buffer.is_empty() {
+            if vi {
+                "Nhập tên hoặc nội dung…".into()
+            } else {
+                "Search names or contents…".into()
+            }
+        } else if !p.browsing && !self.edit_select_all {
+            format!("{}│", self.edit_buffer)
+        } else {
+            self.edit_buffer.clone()
+        };
+        if self.edit_select_all {
+            let width = (r.measure_text_width(&input, family, 13.0 * fs, 500) + 8.0)
+                .min(w - 8.0)
+                .max(0.0);
+            r.fill_rounded_rect(
+                x + 4.0,
+                iy + 3.0,
+                width,
+                23.0 * s,
+                4.0,
+                accent.with_alpha(0.25),
+            );
+        }
+        r.draw_text(
+            &input,
+            x + 8.0,
+            iy,
+            w - 16.0,
+            29.0 * s,
+            family,
+            13.0 * fs,
+            500,
+            pal.text_primary,
+            TextAlign::Left,
+            crisp,
+        );
+        let mut ry = iy + 34.0 * s;
+        for (i, hit) in p.hits.iter().enumerate() {
+            let row = RectF {
+                x,
+                y: ry,
+                w,
+                h: 48.0 * s,
+            };
+            if i == p.selected || row.contains(self.mouse_x, self.mouse_y) {
+                r.fill_rounded_rect(
+                    x,
+                    ry,
+                    w,
+                    row.h,
+                    7.0 * s,
+                    accent.with_alpha(if i == p.selected { 0.18 } else { 0.09 }),
+                );
+            }
+            let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
+            let parent = hit
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .unwrap_or_default()
+                .to_string_lossy();
+            let tx = x + 8.0 * s;
+            let tw = w - 16.0 * s;
+            r.draw_text(
+                &format!("{name}   ·   {parent}"),
+                tx,
+                ry,
+                tw,
+                23.0 * s,
+                family,
+                13.0 * fs,
+                600,
+                pal.text_primary,
+                TextAlign::Left,
+                crisp,
+            );
+            let line = hit
+                .snippet
+                .as_deref()
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .unwrap_or_else(|| hit.path.display().to_string());
+            let (start, end) = crate::documents::highlight(&line, &p.query).unwrap_or((0, 0));
+            let prefix_at = line[..start]
+                .char_indices()
+                .rev()
+                .nth(24)
+                .map_or(0, |(i, _)| i);
+            let mut left = tx;
+            for (text, color, weight) in [
+                (&line[prefix_at..start], pal.text_secondary, 400),
+                (&line[start..end], accent, 650),
+                (&line[end..], pal.text_secondary, 400),
+            ] {
+                if left >= tx + tw {
+                    break;
+                }
+                r.draw_text(
+                    text,
+                    left,
+                    ry + 22.0 * s,
+                    tx + tw - left,
+                    21.0 * s,
+                    family,
+                    11.5 * fs,
+                    weight,
+                    color,
+                    TextAlign::Left,
+                    crisp,
+                );
+                left += r.measure_text_width(text, family, 11.5 * fs, weight);
+            }
+            self.widgets.push(HitItem {
+                rect: row,
+                action: WidgetAction::OpenDocument(i),
+            });
+            ry += 50.0 * s;
+        }
+        let status = if !p.error.is_empty() {
+            p.error.as_str()
+        } else if p.pending {
+            if vi {
+                "Đang tìm…"
+            } else {
+                "Searching…"
+            }
+        } else if !p.query.is_empty() && p.hits.is_empty() {
+            if vi {
+                "Không tìm thấy tài liệu"
+            } else {
+                "No documents found"
+            }
+        } else {
+            ""
+        };
+        let preview = p.preview.as_deref().unwrap_or("");
+        let body = if !status.is_empty() { status } else { preview };
+        if !body.is_empty() {
+            let (lines, n) = wrap_lyric_greedy(r, body, w - 12.0 * s, family, 11.5 * fs, 400);
+            for line in &lines[..n] {
+                r.draw_text(
+                    line,
+                    x + 6.0 * s,
+                    ry,
+                    w - 12.0 * s,
+                    16.0 * s,
+                    family,
+                    11.5 * fs,
+                    400,
+                    pal.text_secondary,
+                    TextAlign::Left,
+                    crisp,
+                );
+                ry += 16.0 * s;
+            }
+        }
+        if !p.hits.is_empty() {
+            let hint = if vi {
+                "↑↓ Chọn    Enter Mở    Space Xem khi đã chọn"
+            } else {
+                "↑↓ Select    Enter Open    Space Preview selection"
+            };
+            r.draw_text(
+                hint,
+                x,
+                rect.y + rect.h - 25.0 * s,
+                w,
+                18.0 * s,
+                family,
+                10.5 * fs,
+                500,
+                pal.text_secondary,
+                TextAlign::Center,
+                crisp,
+            );
+        }
     }
 
     fn studio_palette(&self) -> StudioPalette {
@@ -1105,6 +1387,17 @@ impl UiState {
             (536.0, 412.0, 26.0)
         } else if self.show_now_playing() {
             let w = (456.0 * scale).min(CANVAS_W - 16.0);
+            if let Some(panel) = &self.documents {
+                return (
+                    w,
+                    (if panel.preview.is_some() {
+                        292.0
+                    } else {
+                        244.0
+                    }) * scale,
+                    23.0 * scale,
+                );
+            }
             let h = match self.expanded_panel {
                 ExpandedPanel::Focus | ExpandedPanel::Perf => 186.0 * scale,
                 ExpandedPanel::Quick => 204.0 * scale,
@@ -1760,6 +2053,7 @@ impl UiState {
         // While Settings Studio or Quick Capture input is active, NEVER auto-collapse on cursor leave!
         if self.settings_open
             || self.active_slider.is_some()
+            || self.documents.is_some()
             || self.focused_field == Some(FieldId::QuickCapture)
         {
             return;
@@ -1924,6 +2218,20 @@ impl UiState {
             .find(|w| w.rect.contains(x, y))
             .map(|w| (w.rect, w.action.clone()));
 
+        if self.documents.is_some() {
+            match clicked_widget.map(|(_, a)| a) {
+                Some(WidgetAction::OpenDocument(i)) => return (self.open_document(i), false),
+                Some(WidgetAction::CloseDocuments) => effects.push(UiEffect::CloseDocuments(true)),
+                _ => {
+                    if let Some(p) = self.documents.as_mut() {
+                        p.browsing = false;
+                        p.preview = None;
+                    }
+                    self.dirty = true;
+                }
+            }
+            return (effects, false);
+        }
         if let Some(prev_field) = self.focused_field {
             let same_field = matches!(
                 clicked_widget,
@@ -1937,6 +2245,7 @@ impl UiState {
 
         if let Some((rect, action)) = clicked_widget {
             match action {
+                WidgetAction::OpenDocument(_) | WidgetAction::CloseDocuments => {}
                 WidgetAction::MediaPrev => effects.push(UiEffect::MediaCmd(MediaCommand::Previous)),
                 WidgetAction::MediaToggle => {
                     effects.push(UiEffect::MediaCmd(MediaCommand::TogglePlay))
@@ -2360,6 +2669,10 @@ impl UiState {
     }
 
     pub fn on_wheel(&mut self, delta: i32) -> Vec<UiEffect> {
+        if self.documents.is_some() {
+            self.move_document(if delta < 0 { 1 } else { -1 });
+            return vec![];
+        }
         let mut effects = Vec::new();
         if self.show_studio() {
             self.scroll_y = (self.scroll_y - (delta as f32) * 0.35).clamp(0.0, self.max_scroll);
@@ -2423,6 +2736,35 @@ impl UiState {
         let Some(field) = self.focused_field else {
             return effects;
         };
+        if field == FieldId::DocumentQuery {
+            let p = self.documents.as_mut().unwrap();
+            match ch {
+                '\x1b' => return vec![UiEffect::CloseDocuments(true)],
+                '\r' | '\n' => {
+                    let i = p.selected;
+                    return self.open_document(i);
+                }
+                '\t' => {
+                    p.browsing = !p.browsing && !p.hits.is_empty();
+                    p.preview = None;
+                    self.dirty = true;
+                    return effects;
+                }
+                ' ' if p.browsing => {
+                    p.preview = if p.preview.is_some() {
+                        None
+                    } else {
+                        Some(String::new())
+                    };
+                    self.dirty = true;
+                    return effects;
+                }
+                _ => {
+                    p.browsing = false;
+                    p.preview = None;
+                }
+            }
+        }
         if ch == '\r' || ch == '\n' {
             self.edit_select_all = false;
             self.commit_focused_field(&mut effects);
@@ -2493,7 +2835,7 @@ impl UiState {
             self.edit_buffer.len()
         };
         let allowed = match field {
-            FieldId::QuickCapture => !ch.is_control() && cur_chars < 160,
+            FieldId::DocumentQuery | FieldId::QuickCapture => !ch.is_control() && cur_chars < 160,
             FieldId::AnimSpeed | FieldId::LyricsTransSpeed => {
                 (ch.is_ascii_digit() || ch == '.') && cur_bytes < 6
             }
@@ -2524,7 +2866,9 @@ impl UiState {
         let cleaned = text.replace(['\r', '\n'], " ");
         for ch in cleaned.chars() {
             let allowed = match field {
-                FieldId::QuickCapture => !ch.is_control() && self.edit_buffer.chars().count() < 160,
+                FieldId::DocumentQuery | FieldId::QuickCapture => {
+                    !ch.is_control() && self.edit_buffer.chars().count() < 160
+                }
                 FieldId::AnimSpeed | FieldId::LyricsTransSpeed => {
                     (ch.is_ascii_digit() || ch == '.') && self.edit_buffer.len() < 6
                 }
@@ -2535,7 +2879,8 @@ impl UiState {
                 _ => ch.is_ascii_digit() && self.edit_buffer.len() < 5,
             };
             if !allowed {
-                if matches!(field, FieldId::QuickCapture) && self.edit_buffer.chars().count() >= 160
+                if matches!(field, FieldId::DocumentQuery | FieldId::QuickCapture)
+                    && self.edit_buffer.chars().count() >= 160
                 {
                     break;
                 }
@@ -2645,7 +2990,7 @@ impl UiState {
 
     fn read_field_text(&self, field: FieldId) -> String {
         match field {
-            FieldId::QuickCapture => self.edit_buffer.clone(),
+            FieldId::DocumentQuery | FieldId::QuickCapture => self.edit_buffer.clone(),
             FieldId::AnimSpeed => format!("{:.2}", self.config.animation_speed),
             FieldId::LyricsTransSpeed => format!("{:.2}", self.config.lyrics_transition_speed),
             FieldId::LyricsOffset => format!("{:.1}", self.config.lyrics_offset_secs),
@@ -2679,6 +3024,7 @@ impl UiState {
         let mut changed = true;
 
         match field {
+            FieldId::DocumentQuery => return,
             FieldId::QuickCapture => {
                 changed = false;
                 if !raw.is_empty() {
@@ -5110,6 +5456,22 @@ impl UiState {
         let pal = self.studio_palette();
         let neutral_glass = Rgba::new(0.86, 0.90, 0.96, 1.0);
 
+        if self.documents.is_some() {
+            self.draw_documents(
+                r,
+                RectF {
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
+                },
+                accent,
+                family,
+                fscale,
+                crisp,
+            );
+            return;
+        }
         // Top-right utility buttons (Lock Position | Audio Output | Studio Gear)
         let btn_sz = 25.0;
         let btn_y = top_y + (top_h - btn_sz) * 0.5;
@@ -10845,6 +11207,45 @@ mod tests {
         assert!(matches!(
             ui.system_hud.as_ref().map(|(k, _)| k),
             Some(SystemHudKind::ClipPasted)
+        ));
+    }
+
+    #[test]
+    fn document_search_keyboard() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 5.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.open_documents("old".into());
+        ui.on_char('c');
+        ui.on_char(' ');
+        ui.on_char('s');
+        assert_eq!(ui.edit_buffer, "c s");
+        {
+            let p = ui.documents.as_mut().unwrap();
+            p.query = "c s".into();
+            p.hits.push(crate::documents::Hit {
+                path: r"C:\sample.pdf".into(),
+                snippet: None,
+            });
+        }
+        ui.move_document(1);
+        ui.on_char(' ');
+        assert!(ui.documents.as_ref().unwrap().preview.is_some());
+        assert!(matches!(
+            ui.on_char('\r').first(),
+            Some(UiEffect::OpenDocument(_))
+        ));
+        ui.edit_buffer.push('x');
+        assert!(ui.on_char('\r').is_empty());
+        assert!(matches!(
+            ui.on_char('\x1b').first(),
+            Some(UiEffect::CloseDocuments(true))
         ));
     }
 
