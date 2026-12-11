@@ -2,6 +2,12 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## Unreleased
+
+- Tìm tài liệu từ PieWheel, tab Nhanh hoặc menu khay. Bảng kết quả hỗ trợ bộ lọc, lịch sử mở, trích đoạn, kéo tệp, mở thư mục và chép đường dẫn.
+- Tái sử dụng phiên Kensaku MCP trong 60 giây, hiển thị kết quả trước khi bổ sung trích đoạn và khôi phục sau phản hồi đến trễ.
+- Tôn trọng cài đặt giảm chuyển động. Logic tìm tiếng Việt và giao thức IPC có bộ test chạy độc lập với Win32.
+
 ## [v1.7.0] - 2026-12-09
 
 ### Added

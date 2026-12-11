@@ -42,10 +42,12 @@
 | Việc | App đảm nhận | Cách phối hợp |
 | :--- | :--- | :--- |
 | Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | **Island** (HUD) | PieWheel gửi qua `WM_COPYDATA`; Island đang ẩn thì PieWheel tự hiện balloon ở khay. |
+| Tìm tài liệu | **Island + Kensaku** | PieWheel gửi `document_search` kèm truy vấn tối đa 160 ký tự và bộ lọc tùy chọn. Island trả 0 khi ẩn hoặc nhường màn hình cho ứng dụng toàn màn hình. |
+| Làm nóng chỉ mục | **Kensaku CLI** | PieWheel gửi `prewarm` khi mở vòng. Island giữ phiên MCP tối đa 60 giây sau khi đóng bảng. |
 | Chụp vùng màn hình | **PieWheel SnapLens** (OCR, QR, ghim ảnh, bóc bảng) | Nút *Chụp vùng* trên Island mở SnapLens; không có PieWheel thì mở Snipping Tool như cũ. |
 | Lịch sử clipboard & Mini Preview | **Island** | PieWheel báo Island tạm bỏ qua clipboard khi Text Tools copy/dán tạm → lịch sử không bị rác. |
 | Ghi chú nhanh, Tắt mic | **Island** | Vòng phụ cánh 6h của PieWheel có chip gọi sang Island (thay cho phím tắt toàn máy cũ). |
-| Theme, màu nhấn, font | **Island** (Studio) | PieWheel tự đọc `accentColor`, `fontFamily`, `fontScale`, `fontWeight` trong `%APPDATA%\DynamicRust\config.json`. |
+| Theme, màu nhấn, font | **Island** (Studio) | PieWheel tự đọc `accentColor`, `fontFamily`, `fontScale`, `fontWeight`, `glassPreset` trong `%APPDATA%\DynamicRust\config.json`. |
 
 Giao thức chi tiết: [`src/piewheel_link.rs`](src/piewheel_link.rs).
 
@@ -79,3 +81,11 @@ File thực thi sau khi build nằm tại `target/release/dynamic-rust.exe`.
 
 - Dự án được tùy biến chuyên biệt cho Windows từ mã nguồn gốc **[AndrewQng/DynamicRust](https://github.com/AndrewQng/DynamicRust)** (Rustamic, phát hành theo giấy phép **GPL-3.0-only**).
 - Toàn bộ thay đổi được giữ nguyên theo điều khoản **GPL-3.0-only** trong [LICENSE](LICENSE).
+
+### Tìm tài liệu trong Island
+
+Mở **Nhanh → Tìm**, chọn **Tìm tài liệu** trong menu khay, hoặc dùng cánh **Island** trên PieWheel. Chọn thư mục và tạo chỉ mục trong Kensaku trước. Đặt `kensaku-cli.exe` cạnh Island, trong `PATH`, hoặc đặt `KENSAKU_CLI` thành đường dẫn tuyệt đối đến CLI. [Tải Kensaku](https://github.com/yjid/kensaku/releases)
+
+Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để xem trích đoạn, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
+
+Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
