@@ -73,6 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 
 const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
+const TIMER_DOCUMENT_OPEN:usize=0x4455;
 const TIMER_DOCUMENT_DROP:usize=0x4454;
 const TIMER_DOCUMENTS: usize = 0x4453;
 const WM_OPEN_DOCUMENTS: u32 = WM_APP + 15;
@@ -1143,20 +1144,11 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 if std::process::Command::new("explorer.exe").arg(format!("/select,{}",path.display())).spawn().is_ok() {close_documents(ctx,false);}
             }
             UiEffect::OpenDocument(path) => {
-                if system::open_file_path(&path.to_string_lossy()) {
-                    ctx.ui.config.recent_documents.retain(|p|p!=&path);
-                    ctx.ui.config.recent_documents.insert(0,path);
-                    ctx.ui.config.recent_documents.truncate(5);
-                    let _=config::save_config(&ctx.ui.config);
-                    close_documents(ctx, false);
-                } else if let Some(p) = ctx.ui.documents.as_mut() {
-                    p.error = if ctx.ui.config.language == "en" {
-                        "Could not open this file. It may have moved."
-                    } else {
-                        "Không mở được tệp. Có thể tệp đã đổi vị trí."
+                if let Some(p)=ctx.ui.documents.as_mut() {
+                    if p.reduced {launch_document(ctx,path);}else{
+                        p.opening=Some(path);ctx.ui.dirty=true;
+                        unsafe{SetTimer(ctx.hwnd,TIMER_DOCUMENT_OPEN,150,None);}
                     }
-                    .into();
-                    ctx.ui.dirty = true;
                 }
             }
             UiEffect::CloseDocuments(restore) => close_documents(ctx, restore),
@@ -1423,9 +1415,34 @@ fn open_documents(ctx: &mut AppContext, query: String) {
     });
     place_document_panel(ctx);
     ctx.ui.open_documents(query);
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW,SPI_GETCLIENTAREAANIMATION,SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+        let mut enabled=windows::Win32::Foundation::BOOL(1);
+        if SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,Some(&mut enabled as *mut _ as *mut std::ffi::c_void),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && !enabled.as_bool(){
+            if let Some(p)=ctx.ui.documents.as_mut(){p.reduced=true;}
+        }
+    }
     reveal_input(ctx);
     sync_documents(ctx);
 }
+
+fn launch_document(ctx:&mut AppContext,path:std::path::PathBuf){
+                if system::open_file_path(&path.to_string_lossy()) {
+                    ctx.ui.config.recent_documents.retain(|p|p!=&path);
+                    ctx.ui.config.recent_documents.insert(0,path);
+                    ctx.ui.config.recent_documents.truncate(5);
+                    let _=config::save_config(&ctx.ui.config);
+                    close_documents(ctx, false);
+                } else if let Some(p) = ctx.ui.documents.as_mut() {
+                    p.error = if ctx.ui.config.language == "en" {
+                        "Could not open this file. It may have moved."
+                    } else {
+                        "Không mở được tệp. Có thể tệp đã đổi vị trí."
+                    }
+                    .into();
+                    ctx.ui.dirty = true;
+                }
+            }
 
 fn close_documents(ctx: &mut AppContext, restore: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
@@ -1435,7 +1452,7 @@ fn close_documents(ctx: &mut AppContext, restore: bool) {
     unsafe {
         let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
     }
-    unsafe {let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_DROP);}
+    unsafe {let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_DROP);let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_OPEN);}
     ctx.ui.documents = None;
     ctx.ui.expanded = false;
     ctx.ui.focused_field = None;
@@ -1518,7 +1535,7 @@ fn sync_documents(ctx: &mut AppContext) {
         }
         p.pending = false;
         match result {
-            Ok(Output::Hits(hits)) => {p.selected=p.selected.min(hits.len().saturating_sub(1));p.hits=hits;p.stale=false;},
+            Ok(Output::Hits(hits)) => {p.selected=p.selected.min(hits.len().saturating_sub(1));if p.stale || !p.hits.iter().map(|h|&h.path).eq(hits.iter().map(|h|&h.path)){p.arrived=Some(Instant::now());}p.hits=hits;p.stale=false;},
             Ok(Output::Preview(text)) => {
                 p.preview = Some(text)
             }
@@ -2077,7 +2094,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TIMER => {
             with_ctx(|ctx| {
-                if wparam.0==TIMER_DOCUMENT_DROP {
+                if wparam.0==TIMER_DOCUMENT_OPEN {
+                    let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_OPEN);
+                    if let Some(path)=ctx.ui.documents.as_mut().and_then(|p|p.opening.take()){launch_document(ctx,path);}
+                }else if wparam.0==TIMER_DOCUMENT_DROP {
                     let _=KillTimer(ctx.hwnd,TIMER_DOCUMENT_DROP);
                     if !ctx.ui.hovered {close_documents(ctx,false);}
                 } else if wparam.0 == TIMER_DOCUMENTS {

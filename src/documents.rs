@@ -78,6 +78,10 @@ pub struct Panel {
     pub stale:bool,
     pub pressed:Option<(PathBuf,f32,f32)>,
     pub dragging:bool,
+    pub opened:Option<std::time::Instant>,
+    pub arrived:Option<std::time::Instant>,
+    pub opening:Option<PathBuf>,
+    pub reduced:bool,
     pub pending: bool,
     pub error: String,
 }

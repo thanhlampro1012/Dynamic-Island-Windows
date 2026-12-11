@@ -779,7 +779,7 @@ impl UiState {
         self.begin_input(FieldId::DocumentQuery);
         self.edit_select_all = !query.is_empty();
         self.edit_buffer = query;
-        self.documents = Some(Default::default());
+        self.documents = Some(crate::documents::Panel{opened:Some(Instant::now()),reduced:self.config.reduce_motion,..Default::default()});
         self.widgets.clear();
     }
 
@@ -828,6 +828,9 @@ impl UiState {
         let w = (rect.w - 28.0 * s).max(0.0);
         let y = rect.y + 9.0 * s;
         let p = self.documents.as_ref().unwrap();
+        let elapsed=p.opened.map_or(1.0,|t|t.elapsed().as_secs_f32());
+        let fade=if p.reduced {1.0} else {((elapsed-0.06)/0.1).clamp(0.0,1.0)};
+        if fade==0.0{return;}
         let title = if vi {
             "Tìm tài liệu"
         } else {
@@ -916,8 +919,11 @@ impl UiState {
             r.draw_text(label,chip.x,fy,chip.w,chip.h,family,10.5*fs,600,pal.text_primary,TextAlign::Center,crisp);
             self.widgets.push(HitItem{rect:chip,action:WidgetAction::DocumentFilter(i)});
         }
-        let mut ry=fy+22.0*s;
+        let mut base_y=fy+22.0*s;
         for (i, hit) in p.hits.iter().enumerate().skip(p.selected.saturating_sub(3)).take(4) {
+            let age=p.arrived.map_or(1.0,|t|t.elapsed().as_secs_f32());
+            let alpha=if p.reduced{1.0}else{((age-i as f32*0.025)/0.1).clamp(0.0,1.0)}*fade;
+            let ry=base_y+(1.0-alpha)*6.0*s;
             let row = RectF {
                 x,
                 y: ry,
@@ -931,7 +937,7 @@ impl UiState {
                     w,
                     row.h,
                     7.0 * s,
-                    accent.with_alpha(if i == p.selected { 0.18 } else { 0.09 }),
+                    accent.with_alpha(alpha*if p.opening.as_ref()==Some(&hit.path){0.55}else if i == p.selected { 0.18 } else { 0.09 }),
                 );
             }
             let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
@@ -957,7 +963,7 @@ impl UiState {
                 family,
                 13.0 * fs,
                 600,
-                pal.text_primary.with_alpha(if p.stale {0.5}else{1.0}),
+                pal.text_primary.with_alpha(alpha * if p.stale {0.5}else{1.0}),
                 TextAlign::Left,
                 crisp,
             );
@@ -990,7 +996,7 @@ impl UiState {
                     family,
                     11.5 * fs,
                     weight,
-                    color.with_alpha(if p.stale {0.5} else {1.0}),
+                    color.with_alpha(alpha*if p.stale {0.5} else {1.0}),
                     TextAlign::Left,
                     crisp,
                 );
@@ -1008,8 +1014,9 @@ impl UiState {
                     self.widgets.push(HitItem{rect:b,action});
                 }
             }
-            ry += 50.0 * s;
+            base_y += 50.0 * s;
         }
+        let mut ry=base_y;
         let status = if !p.error.is_empty() {
             p.error.as_str()
         } else if p.pending {
@@ -1597,6 +1604,7 @@ impl UiState {
     /// Returns true ONLY when pixels actually change every frame (springs, live EQ, lyric transitions, FPS overlay, blinking caret).
     /// Static deadline timers (Volume HUD, notification banner, hover/collapse delay, steady lyric lines, idle trim) do NOT spin the GPU!
     pub fn is_animating(&self) -> bool {
+        if self.documents.as_ref().is_some_and(|p|!p.reduced && (p.opened.is_some_and(|t|t.elapsed().as_millis()<180)||p.arrived.is_some_and(|t|t.elapsed().as_millis()<260)||p.opening.is_some())) {return true;}
         let edge_tucked = self.is_edge_tucked();
         let lyric_mode = !self.expanded && !edge_tucked && self.is_lyric_pill_active();
         let eq_active = self.media.has_session
@@ -2015,7 +2023,7 @@ impl UiState {
         // Critically-damped exponential spring interpolation (identically silky at 60Hz..360Hz!)
         let (tw, th, tr) = self.target_size();
         let tx = self.target_x(tw);
-        if self.config.reduce_motion {
+        if self.config.reduce_motion || self.documents.as_ref().is_some_and(|p|p.reduced) {
             self.cur_w = tw;
             self.cur_h = th;
             self.cur_r = tr;
