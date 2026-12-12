@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub const CMD_TOGGLE_VISIBLE: u32 = 1001;
 pub const CMD_OPEN_STUDIO: u32 = 1002;
+pub const CMD_CHECK_UPDATES: u32 = 1011;
 pub const CMD_RESULT_MENU: u32 = 1010;
 pub const CMD_DOCUMENT_SETUP: u32 = 1008;
 pub const CMD_CHOOSE_CLI: u32 = 1009;
@@ -80,6 +81,11 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
     } else {
         "Giới thiệu và kiểm tra tìm kiếm"
     });
+    let w_updates = to_w(if matches!(lang, Lang::En) {
+        "Check updates for all three apps…"
+    } else {
+        "Kiểm tra cập nhật cả ba ứng dụng…"
+    });
     let w_quit = to_w(s.tray_quit);
     let mut selected_cmd: u32 = 0;
     unsafe {
@@ -115,6 +121,7 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
                 PCWSTR(w_setup.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, CMD_CHECK_UPDATES as usize, PCWSTR(w_updates.as_ptr()));
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, PCWSTR(w_quit.as_ptr()));
 
             let pt = anchor.unwrap_or_else(|| {

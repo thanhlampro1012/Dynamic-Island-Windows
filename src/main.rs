@@ -13,6 +13,7 @@ mod clipboard;
 mod config;
 mod document_setup;
 mod documents;
+mod document_preview;
 mod i18n;
 mod live_activity;
 mod lyrics;
@@ -23,6 +24,7 @@ mod piewheel_link;
 mod renderer;
 mod system;
 mod tray;
+mod updates;
 mod ui;
 mod win_app;
 

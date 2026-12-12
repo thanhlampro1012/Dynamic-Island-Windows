@@ -53,8 +53,10 @@ pub struct AppConfig {
     pub magnetic_snap: bool, // magnetically snap pill to top-center/corners/edges while dragging
     pub document_timeout_ms: u64,
     pub document_cli: Option<PathBuf>,
+    pub document_compact: bool,
     pub document_filter: String,
     pub recent_documents: Vec<std::path::PathBuf>,
+    pub document_opens: std::collections::HashMap<PathBuf, u32>,
     pub pinned_files: Vec<String>, // persisted File Drop Shelf references (never copied/moved)
     pub pinned_clips: Vec<String>, // persisted pinned clipboard snippets
     pub notes_path: String,        // optional custom path for Quick Capture markdown notes
@@ -134,8 +136,10 @@ impl Default for AppConfig {
             magnetic_snap: true,
             document_timeout_ms: 8000,
             document_cli: None,
+            document_compact: false,
             document_filter: "all".into(),
             recent_documents: Vec::new(),
+            document_opens: Default::default(),
             pinned_files: Vec::new(),
             pinned_clips: Vec::new(),
             notes_path: String::new(),
@@ -185,7 +189,8 @@ pub fn load_config() -> AppConfig {
     if let Ok(meta) = fs::metadata(path) {
         if meta.len() <= 262_144 {
             if let Ok(content) = fs::read_to_string(path) {
-                if let Ok(parsed) = serde_json::from_str::<AppConfig>(&content) {
+                if let Ok(mut parsed) = serde_json::from_str::<AppConfig>(&content) {
+                    parsed.retain_document_history();
                     return parsed;
                 }
             }
@@ -212,4 +217,43 @@ pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
         })?;
     }
     Ok(())
+}
+
+impl AppConfig {
+    pub fn retain_document_history(&mut self) {
+        self.document_opens
+            .retain(|path, _| self.recent_documents.contains(path));
+    }
+
+    pub fn record_document_open(&mut self, path: PathBuf) {
+        self.recent_documents.retain(|p| p != &path);
+        let count = self.document_opens.entry(path.clone()).or_default();
+        *count = count.saturating_add(1);
+        self.recent_documents.insert(0, path);
+        self.recent_documents.truncate(5);
+        self.retain_document_history();
+    }
+}
+
+#[cfg(test)]
+mod document_history_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_counts_never_outlive_recent_documents() {
+        let mut cfg = AppConfig::default();
+        let file = PathBuf::from("doc.pdf");
+        cfg.record_document_open(file.clone());
+        cfg.record_document_open(file.clone());
+        let mut restored: AppConfig =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(restored.document_opens[&file], 2);
+        for i in 0..5 {
+            restored.record_document_open(format!("file{i}.pdf").into());
+        }
+        assert!(!restored.document_opens.contains_key(&file));
+        restored.recent_documents.clear();
+        restored.retain_document_history();
+        assert!(restored.document_opens.is_empty());
+    }
 }

@@ -73,6 +73,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(target_pointer_width = "64")]
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 
+const WM_DOCUMENT_THUMBNAIL: u32 = WM_APP + 17;
 const WM_INDEX_STATUS: u32 = WM_APP + 16;
 const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
 const TIMER_DOCUMENT_IDLE: usize = 0x4456;
@@ -431,7 +432,6 @@ struct AppContext {
     clip_quiet_until: Option<Instant>,
     document_session: Option<DocumentSession>,
     index_status: Option<std::sync::mpsc::Receiver<String>>,
-    document_opens: std::collections::HashMap<std::path::PathBuf, u32>,
     warm_documents: Option<(crate::documents::Worker, u64)>,
     pending_surrogate: Option<u16>,
     pending_query: Option<(String, Option<String>, bool, Instant)>,
@@ -1162,6 +1162,14 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                     LPARAM(0),
                 );
             },
+            UiEffect::ToggleDocumentCompact => {
+                ctx.ui.config.document_compact = !ctx.ui.config.document_compact;
+                if let Some(panel) = ctx.ui.documents.as_mut() {
+                    panel.hover = None;
+                }
+                ctx.ui.dirty = true;
+                let _ = config::save_config(&ctx.ui.config);
+            }
             UiEffect::EditDocumentQuery => {
                 if let Some(p) = ctx.ui.documents.as_mut() {
                     p.browsing = false;
@@ -1202,6 +1210,7 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
             }
             UiEffect::ForgetRecent(path) => {
                 ctx.ui.config.recent_documents.retain(|v| v != &path);
+                ctx.ui.config.retain_document_history();
                 let _ = config::save_config(&ctx.ui.config);
                 if let Some(p) = ctx.ui.documents.as_mut() {
                     p.filter.clear();
@@ -1212,6 +1221,7 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 if let Some(p) = ctx.ui.documents.as_mut() {
                     if p.confirm_clear {
                         ctx.ui.config.recent_documents.clear();
+                        ctx.ui.config.document_opens.clear();
                         let _ = config::save_config(&ctx.ui.config);
                         p.filter.clear();
                     } else {
@@ -1678,11 +1688,7 @@ fn open_documents(ctx: &mut AppContext, query: String) {
 
 fn launch_document(ctx: &mut AppContext, path: std::path::PathBuf) {
     if system::open_file_path(&path.to_string_lossy()) {
-        ctx.ui.config.recent_documents.retain(|p| p != &path);
-        *ctx.document_opens.entry(path.clone()).or_default() += 1;
-        ctx.ui.config.recent_documents.insert(0, path);
-        ctx.ui.config.recent_documents.truncate(5);
-        ctx.document_opens.retain(|path, _| ctx.ui.config.recent_documents.contains(path));
+        ctx.ui.config.record_document_open(path);
         let _ = config::save_config(&ctx.ui.config);
         close_documents(ctx, false);
     } else if let Some(p) = ctx.ui.documents.as_mut() {
@@ -1758,7 +1764,6 @@ fn sync_documents(ctx: &mut AppContext) {
         p.pressed_pin = None;
         p.stale = !query.is_empty();
         if query.is_empty() {
-            ctx.document_opens.retain(|path, _| ctx.ui.config.recent_documents.contains(path));
             p.hits = ctx
                 .ui
                 .config
@@ -1810,8 +1815,10 @@ fn sync_documents(ctx: &mut AppContext) {
         .and_then(|_| p.hits.get(p.selected))
         .map(|h| h.path.clone());
     if path != s.preview_path {
+        p.copies.clear();
         s.preview_path = path.clone();
         s.generation += 1;
+        s.worker.invalidate(s.generation);
         if let Some(path) = path {
             p.error.clear();
             p.pending = true;
@@ -1842,9 +1849,14 @@ fn sync_documents(ctx: &mut AppContext) {
                         perf::document_timing("edit_to_first_hits", t);
                     }
                 }
-                p.accept_hits(hits, &ctx.ui.config.recent_documents, &ctx.document_opens);
+                p.accept_hits(
+                    hits,
+                    &ctx.ui.config.recent_documents,
+                    &ctx.ui.config.document_opens,
+                );
             }
             Ok(Output::Preview(text)) => p.preview = Some(text),
+            Ok(Output::Copies(paths)) => p.copies = paths,
             Err(error) => {
                 let vi = ctx.ui.config.language != "en";
                 p.help = if error.contains("No Kensaku index") {
@@ -2157,6 +2169,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_DOCUMENT_THUMBNAIL => {
+            with_ctx(|ctx| ctx.ui.dirty = true);
             LRESULT(0)
         }
         WM_INDEX_STATUS => {
@@ -2737,6 +2753,11 @@ unsafe extern "system" fn wnd_proc(
                         });
                     }
                 }
+                crate::tray::CMD_CHECK_UPDATES => {
+                    with_ctx(|ctx| crate::updates::check(
+                        ctx.ui.config.language != "en", ctx.ui.config.document_cli.clone()
+                    ));
+                }
                 crate::tray::CMD_DOCUMENT_SETUP => {
                     with_ctx(|ctx| check_document_index(ctx, true));
                 }
@@ -3124,7 +3145,6 @@ pub fn run() {
             clip_quiet_until: None,
             document_session: None,
             index_status: None,
-            document_opens: Default::default(),
             warm_documents: None,
             pending_surrogate: None,
             pending_query: None,
@@ -3146,6 +3166,7 @@ pub fn run() {
     ensure_above_taskbar(hwnd, true);
 
     // Demand-driven 0%-idle-CPU / 240Hz-native GPU event loop!
+    let mut thumbnails = crate::document_preview::Loader::default();
     let mut renderer_opt = Some(renderer);
     let mut device_lost_retry_at: Option<Instant> = None;
     let frame_timer = HighResTimer::new();
@@ -3212,6 +3233,7 @@ pub fn run() {
                     drop(renderer_opt.take());
                     match NativeRenderer::new(hwnd, target_pw, target_ph, ctx.dpi) {
                         Ok(rebuilt) => {
+                            thumbnails = crate::document_preview::Loader::default();
                             renderer_opt = Some(rebuilt);
                             device_lost_retry_at = None;
                             ctx.ui.art = None;
@@ -3284,6 +3306,15 @@ pub fn run() {
 
                     if animating || ctx.ui.dirty {
                         ctx.idle_trimmed = false;
+                        let hwnd = ctx.hwnd.0 as isize;
+                        thumbnails.sync(ctx.ui.documents.as_mut(), renderer, move || unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd as *mut _),
+                                WM_DOCUMENT_THUMBNAIL,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        });
                         ctx.ui.render(renderer);
                     }
 

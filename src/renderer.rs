@@ -1430,6 +1430,57 @@ impl NativeRenderer {
         self.wic.as_ref()
     }
 
+    pub fn document_art(&self, frame: &crate::document_preview::Frame) -> Option<DecodedArt> {
+        unsafe {
+            let (w, h) = (frame.width, frame.height);
+            let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            };
+
+            let art_props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let bitmap: ID2D1Bitmap = self
+                .dc
+                .CreateBitmap(
+                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                        width: w,
+                        height: h,
+                    },
+                    Some(frame.pixels.as_ptr() as *const _),
+                    w * 4,
+                    &art_props,
+                )
+                .ok()?
+                .into();
+            let art_brush =
+                ID2D1RenderTarget::CreateBitmapBrush(&self.dc, &bitmap, Some(&brush_props), None)
+                    .ok()?;
+            Some(DecodedArt {
+                art_brush,
+                backdrop_brush: None,
+                backdrop_w: 0.0,
+                backdrop_h: 0.0,
+                content_rect: D2D_RECT_F {
+                    left: 0.,
+                    top: 0.,
+                    right: w as f32,
+                    bottom: h as f32,
+                },
+                tint: Rgba::u8(0, 0, 0, 0.),
+                is_placeholder_icon: false,
+            })
+        }
+    }
+
     /// Decodes raw PNG/JPEG/WebP album artwork bytes straight into a downscaled (<=160px) GPU ID2D1BitmapBrush,
     /// auto-trims YouTube/Shorts black bars, and pre-builds a 7KB blurred backdrop brush!
     pub fn decode_art(&mut self, bytes: &[u8]) -> Option<DecodedArt> {

@@ -2,6 +2,12 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.11.0 (2026-12-12)
+
+- Thêm Xem nhanh cho PDF và ảnh, hiển thị bản trùng, hướng dẫn tìm kiếm và chế độ danh sách gọn trong F10.
+- Cải thiện độ tương phản, chuyển tab và xử lý phím Esc khi xem tài liệu.
+- Kiểm tra phiên bản Island, PieWheel và Kensaku từ menu khay khi người dùng yêu cầu.
+
 ## v1.10.0 (2026-12-12)
 
 - Giữ chuột trên kết quả 350 ms để xem trích đoạn hoặc đường dẫn. Bấm để mở tệp, thả chuột đúng nút để ghim.

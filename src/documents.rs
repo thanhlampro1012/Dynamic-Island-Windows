@@ -36,11 +36,24 @@ pub enum Task {
 pub enum Output {
     Hits(Vec<Hit>),
     Preview(String),
+    Copies(Vec<PathBuf>),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicates_are_limited_to_the_selected_group_and_type() {
+        let main = r"C:\Docs\report.pdf";
+        let other = r"C:\Docs\report (1).pdf";
+        let data = json!({"results": [
+            {"path": "C:/other.pdf", "group_paths": ["C:/not-related.pdf"]},
+            {"path": main, "group_paths": [other, main, other, "C:/bad.exe", "relative.pdf"]}
+        ]});
+        assert_eq!(group_paths(&data, Path::new(main)), [PathBuf::from(other)]);
+        assert_eq!(group_paths(&data, Path::new(other)), [PathBuf::from(main)]);
+    }
 
     #[test]
     fn exact_name_beats_frequency_then_recency_breaks_ties() {
@@ -159,6 +172,8 @@ pub struct Panel {
     pub selected: usize,
     pub browsing: bool,
     pub preview: Option<String>,
+    pub copies: Vec<PathBuf>,
+    pub thumbnail: Option<crate::renderer::DecodedArt>,
     pub hover: Option<HoverPreview>,
     pub pressed_pin: Option<PathBuf>,
     pub filter: String,
@@ -194,8 +209,38 @@ fn rank_by_name(hits: &mut [Hit], query: &str) {
 }
 
 impl Panel {
+    pub fn show_guide(&self) -> bool {
+        self.hits.is_empty() && self.query.is_empty() && self.filter == "all"
+            && !self.pending && self.error.is_empty() && self.preview.is_none()
+    }
+
+    pub fn layout(&self, compact: bool, scale: f32, font_scale: f32) -> (usize, f32) {
+        if self.preview.is_some() {
+            (1, 61.0)
+        } else if compact {
+            (3, 44.0)
+        } else if scale > 1.12 || font_scale > 1.15 {
+            (3, 61.0)
+        } else {
+            (4, 61.0)
+        }
+    }
+
     pub fn results_current(&self, input: &str, filter: &str) -> bool {
         !self.stale && self.query == input.trim() && self.filter == filter
+    }
+
+    pub fn preview_path(&self) -> Option<&Path> {
+        if self.stale || self.native_menu || self.dragging || self.pressed.is_some() {
+            return None;
+        }
+        if self.preview.is_some() {
+            return self.hits.get(self.selected).map(|h| h.path.as_path());
+        }
+        self.hover
+            .as_ref()
+            .filter(|h| h.due.is_none())
+            .map(|h| h.path.as_path())
     }
 
     pub fn hover_text(&self) -> Option<&str> {
@@ -311,7 +356,23 @@ impl Worker {
                             },
                         )?)),
                         Task::Preview { path, query } => {
-                            Ok(Output::Preview(client.excerpt(&path, &query, 128)?))
+                            let text = client.excerpt(&path, &query, 256).unwrap_or_default();
+                            if send.send((id, Ok(Output::Preview(text)))).is_err() {
+                                return Ok(Output::Copies(Vec::new()));
+                            }
+                            wake();
+                            if wanted.load(Ordering::Acquire) != id {
+                                return Ok(Output::Copies(Vec::new()));
+                            }
+                            Ok(Output::Copies(
+                                cli_path(configured.as_deref())
+                                    .and_then(|cli| {
+                                        copies_for(&cli, &path, || {
+                                            wanted.load(Ordering::Acquire) == id
+                                        })
+                                    })
+                                    .unwrap_or_default(),
+                            ))
                         }
                     }
                 })();
@@ -344,6 +405,79 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.invalidate(u64::MAX);
     }
+}
+
+// MCP omits group_paths. Use the local CLI only for explicit Quick Look, never per keystroke.
+fn copies_for(cli: &Path, path: &Path, current: impl Fn() -> bool) -> Option<Vec<PathBuf>> {
+    let name = path.file_name()?.to_str()?;
+    if name.starts_with('-') {
+        return None;
+    }
+    let mut child = Command::new(cli)
+        .args(["search", name, "--limit", "8", "--json"])
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let output = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        output.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+        serde_json::from_slice::<Value>(&bytes).ok()
+    });
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if current() && start.elapsed() < Duration::from_millis(1500) => {
+                thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let result = reader.join().ok()??;
+    Some(group_paths(&result, path))
+}
+
+fn group_paths(result: &Value, path: &Path) -> Vec<PathBuf> {
+    let mut copies = Vec::new();
+    for row in result["results"].as_array().into_iter().flatten() {
+        let Some(primary) = row["path"].as_str() else {
+            continue;
+        };
+        let paths = std::iter::once(primary)
+            .chain(
+                row["group_paths"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
+            .map(Path::new);
+        if !paths.clone().any(|p| p == path) {
+            continue;
+        }
+        for p in paths {
+            if p != path
+                && p.is_absolute()
+                && p.extension() == path.extension()
+                && !copies.iter().any(|v| v == p)
+            {
+                copies.push(p.to_owned());
+            }
+            if copies.len() == 10 {
+                break;
+            }
+        }
+        break;
+    }
+    copies
 }
 
 struct Client {
@@ -419,12 +553,15 @@ pub fn check_setup(configured: Option<&Path>, timeout: Duration) -> Setup {
         Err(e) => Setup::Error(path, e),
     }
 }
-pub fn open_kensaku(configured: Option<&Path>) -> bool {
+pub fn kensaku_paths(configured: Option<&Path>) -> impl Iterator<Item = PathBuf> {
     cli_path(configured)
         .map(|p| p.with_file_name("kensaku.exe"))
         .into_iter()
         .chain(install_dirs().map(|dir| dir.join("kensaku.exe")))
-        .any(|p| p.is_file() && Command::new(p).spawn().is_ok())
+}
+
+pub fn open_kensaku(configured: Option<&Path>) -> bool {
+    kensaku_paths(configured).any(|p| p.is_file() && Command::new(p).spawn().is_ok())
 }
 impl Client {
     fn open(timeout: Duration, path: &Path) -> Result<Self, String> {

@@ -226,6 +226,7 @@ pub enum UiEffect {
     ForgetRecent(std::path::PathBuf),
     ClearRecent,
     ResetDocumentFilter,
+    ToggleDocumentCompact,
     EditDocumentQuery,
     CopyDocument(std::path::PathBuf),
     RevealDocument(std::path::PathBuf),
@@ -322,6 +323,7 @@ pub struct UiState {
     pub ctrl_passthrough: bool,
     pub system_hud: Option<(SystemHudKind, Instant)>,
     pub expanded_panel: ExpandedPanel,
+    tab_position: f32,
     pub mic_muted: bool,
     pub clipboard_history: ClipboardHistory,
     pub live_download: Option<LiveActivity>,
@@ -477,6 +479,7 @@ impl UiState {
             ctrl_passthrough: false,
             system_hud: None,
             expanded_panel: ExpandedPanel::Media,
+            tab_position: 0.0,
             mic_muted: false,
             clipboard_history: ClipboardHistory::with_pinned(pinned_clips),
             live_download: None,
@@ -868,11 +871,23 @@ impl UiState {
                 };
                 items.push((format!("{pin} · {file}"), UiEffect::ToggleDocumentPin(h.path.clone())));
                 let preview = if p.preview.is_some() {
-                    tr("Đóng trích đoạn", "Close preview")
+                    tr("Đóng xem nhanh", "Close preview")
                 } else {
-                    tr("Xem trích đoạn", "Preview text")
+                    tr("Xem nhanh", "Quick Look")
                 };
                 items.push((format!("{preview} · {file}"), UiEffect::PreviewDocument(h.path.clone())));
+                if p.preview.is_some() {
+                    for copy in &p.copies {
+                        items.push((
+                            format!(
+                                "{} · {}",
+                                tr("Mở bản trùng", "Open duplicate"),
+                                copy.display()
+                            ),
+                            UiEffect::OpenDocument(copy.clone()),
+                        ));
+                    }
+                }
                 if p.query.is_empty() {
                     items.push((
                         format!("{} · {file}", tr("Bỏ khỏi lịch sử", "Forget recent file")),
@@ -898,6 +913,13 @@ impl UiState {
                 UiEffect::ResetDocumentFilter,
             ));
         }
+        let label = if self.config.document_compact {
+            tr("Hiện trích đoạn", "Show excerpts")
+        } else {
+            tr("Danh sách gọn", "Compact list")
+        };
+        items.push((label.into(), UiEffect::ToggleDocumentCompact));
+        items.push((tr("Kiểm tra chỉ mục", "Check index").into(), UiEffect::DocumentSetup));
         items
     }
 
@@ -956,7 +978,11 @@ impl UiState {
                 crate::perf::document_timing("ipc_to_input_paint", start);
             }
         }
-        let title = if p.source_truncated {
+        let quick_look = p.preview.is_some();
+        let secondary = if pal.is_gh { pal.text_secondary } else { pal.text_primary.with_alpha(0.83) };
+        let title = if quick_look {
+            if vi { "Xem nhanh" } else { "Quick Look" }
+        } else if p.source_truncated {
             if vi {
                 "Tìm theo 160 ký tự đầu · có thể sửa"
             } else {
@@ -983,7 +1009,7 @@ impl UiState {
             TextAlign::Left,
             crisp,
         );
-        if p.query.is_empty() && !self.config.recent_documents.is_empty() {
+        if !quick_look && p.query.is_empty() && !self.config.recent_documents.is_empty() {
             let b = RectF {
                 x: x + w - 150.0 * s,
                 y,
@@ -1014,14 +1040,19 @@ impl UiState {
                 action: WidgetAction::ClearRecentDocuments,
             });
         }
+        let close_w = if quick_look { 94.0 } else { 44.0 } * s;
         let close = RectF {
-            x: x + w - 40.0 * s,
+            x: x + w - close_w,
             y,
-            w: 40.0 * s,
+            w: close_w,
             h: 20.0 * s,
         };
         r.draw_text(
-            "Esc ×",
+            match (quick_look, vi) {
+                (true, true) => "Quay lại  Esc",
+                (true, false) => "Back  Esc",
+                _ => "Esc ×",
+            },
             close.x,
             y,
             close.w,
@@ -1029,7 +1060,7 @@ impl UiState {
             family,
             11.0 * fs,
             500,
-            pal.text_secondary.with_alpha(fade),
+            secondary.with_alpha(fade),
             TextAlign::Center,
             crisp,
         );
@@ -1156,13 +1187,28 @@ impl UiState {
                 action: WidgetAction::DocumentFilter(i),
             });
         }
-        let visible = if s > 1.12 || self.config.font_scale > 1.15 {
-            3
-        } else {
-            4
-        };
+        let compact = self.config.document_compact && !quick_look;
+        let (visible, step) = p.layout(compact, s, self.config.font_scale);
         let first = p.selected.saturating_sub(visible - 1);
         let mut base_y = fy + 22.0 * s;
+        if p.show_guide() && self.edit_buffer.is_empty() {
+            let steps = if vi {
+                ["1   Chọn thư mục và lập chỉ mục trong Kensaku.",
+                 "2   Gõ tên tệp hoặc nội dung để tìm.",
+                 "3   ↑↓ chọn · Space xem nhanh · Enter mở.",
+                 "F10   Kiểm tra chỉ mục hoặc đổi kiểu danh sách."]
+            } else {
+                ["1   Choose a folder and index it in Kensaku.",
+                 "2   Search by file name or contents.",
+                 "3   ↑↓ select · Space preview · Enter open.",
+                 "F10   Check the index or change list layout."]
+            };
+            for (i, line) in steps.iter().enumerate() {
+                r.draw_text(line, x + 6.0 * s, base_y + i as f32 * 24.0 * s,
+                    w - 12.0 * s, 24.0 * s, family, 12.0 * fs, 500,
+                    if i == 3 { accent } else { pal.text_primary }, TextAlign::Left, crisp);
+            }
+        }
         for (i, hit) in p.hits.iter().enumerate().skip(first).take(visible) {
             let age = p.arrived.map_or(1.0, |t| t.elapsed().as_secs_f32());
             let alpha = if p.reduced {
@@ -1180,7 +1226,7 @@ impl UiState {
                 x,
                 y: ry,
                 w,
-                h: 59.0 * s,
+                h: (step - 2.0) * s,
             };
             if i == p.selected || row.contains(self.mouse_x, self.mouse_y) {
                 r.fill_rounded_rect(
@@ -1303,40 +1349,40 @@ impl UiState {
                 TextAlign::Left,
                 crisp,
             );
-            let line = hit
-                .snippet
-                .as_deref()
-                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
-                .unwrap_or_else(|| hit.path.display().to_string());
-            let (start, end) = crate::documents::highlight(&line, &p.query).unwrap_or((0, 0));
-            let prefix_at = line[..start]
-                .char_indices()
-                .rev()
-                .nth(24)
-                .map_or(0, |(i, _)| i);
-            let mut left = tx;
-            for (text, color, weight) in [
-                (&line[prefix_at..start], pal.text_secondary, 400),
-                (&line[start..end], accent, 650),
-                (&line[end..], pal.text_secondary, 400),
-            ] {
-                if left >= tx + tw {
-                    break;
+            if !compact {
+                let line = hit
+                    .snippet
+                    .as_deref()
+                    .filter(|_| !quick_look)
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .unwrap_or_else(|| hit.path.display().to_string());
+                let (start, end) = crate::documents::highlight(&line, &p.query).unwrap_or((0, 0));
+                let prefix_at = excerpt_start(&line[..start], 24);
+                let mut left = tx;
+                for (text, color, weight) in [
+                    (if prefix_at > 0 { "… " } else { "" }, secondary, 400),
+                    (&line[prefix_at..start], secondary, 400),
+                    (&line[start..end], accent, 650),
+                    (&line[end..], secondary, 400),
+                ] {
+                    if left >= tx + tw {
+                        break;
+                    }
+                    r.draw_text(
+                        text,
+                        left,
+                        ry + 38.0 * s,
+                        tx + tw - left,
+                        21.0 * s,
+                        family,
+                        11.5 * fs,
+                        weight,
+                        color.with_alpha(alpha * if p.stale { 0.5 } else { 1.0 }),
+                        TextAlign::Left,
+                        crisp,
+                    );
+                    left += r.measure_text_width(text, family, 11.5 * fs, weight);
                 }
-                r.draw_text(
-                    text,
-                    left,
-                    ry + 38.0 * s,
-                    tx + tw - left,
-                    21.0 * s,
-                    family,
-                    11.5 * fs,
-                    weight,
-                    color.with_alpha(alpha * if p.stale { 0.5 } else { 1.0 }),
-                    TextAlign::Left,
-                    crisp,
-                );
-                left += r.measure_text_width(text, family, 11.5 * fs, weight);
             }
             self.widgets.push(HitItem {
                 rect: row,
@@ -1404,7 +1450,7 @@ impl UiState {
                     self.widgets.push(HitItem { rect: b, action });
                 }
             }
-            base_y += 61.0 * s;
+            base_y += step * s;
         }
         let mut ry = base_y;
         let status = if !p.error.is_empty() {
@@ -1424,25 +1470,72 @@ impl UiState {
         } else {
             ""
         };
-        let preview = p.preview.as_deref().or_else(|| p.hover_text()).unwrap_or("");
+        let preview = p
+            .preview
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| p.hover_text())
+            .or_else(|| p.preview_path().and_then(|path| path.to_str()))
+            .unwrap_or("");
         let body = if !status.is_empty() { status } else { preview };
+        let bottom = rect.y + rect.h - 30.0 * s;
+        let mut text_x = x + 6.0 * s;
+        if let Some(image) = &p.thumbnail {
+            let max_w = if quick_look { w * 0.51 } else { 62.0 * s };
+            let max_h = (bottom - ry).max(0.0);
+            let iw = image.content_rect.right;
+            let ih = image.content_rect.bottom;
+            let ratio = (max_w / iw).min(max_h / ih);
+            if ratio > 0.0 {
+                r.draw_art_cover(image, x, ry, iw * ratio, ih * ratio, 4.0 * s);
+                text_x = x + iw * ratio + 10.0 * s;
+            }
+        }
         if !body.is_empty() {
-            let (lines, n) = wrap_lyric_greedy(r, body, w - 12.0 * s, family, 11.5 * fs, 400);
-            for line in &lines[..n] {
-                r.draw_text(
-                    line,
-                    x + 6.0 * s,
-                    ry,
-                    w - 12.0 * s,
-                    16.0 * s,
-                    family,
-                    11.5 * fs,
-                    400,
-                    pal.text_secondary,
-                    TextAlign::Left,
-                    crisp,
-                );
-                ry += 16.0 * s;
+            let text_w = (x + w - text_x - 6.0 * s).max(0.0);
+            let size = 11.5 * fs;
+            let line_h = (16.0 * s).max(size * 1.28);
+            let query = if status.is_empty() { &p.query[..] } else { "" };
+            let mut rest = body.trim();
+            if let Some((pos, _)) = crate::documents::highlight(rest, query) {
+                let context = if quick_look { 60 } else { 24 };
+                let start = excerpt_start(&rest[..pos], context);
+                rest = &rest[start..];
+            }
+            while !rest.is_empty() && ry + line_h <= bottom && text_w > size {
+                let end = preview_line_end(rest, |line| {
+                    r.measure_text_width(line, family, size, 400) <= text_w
+                });
+                if end == 0 {
+                    break;
+                }
+                let line = rest[..end].trim_end();
+                let (a, b) = crate::documents::highlight(line, query).unwrap_or((0, 0));
+                let mut left = text_x;
+                for (part, color, weight) in [
+                    (&line[..a], secondary, 400),
+                    (&line[a..b], accent, 650),
+                    (&line[b..], secondary, 400),
+                ] {
+                    if !part.is_empty() {
+                        r.draw_text(
+                            part,
+                            left,
+                            ry,
+                            text_x + text_w - left,
+                            line_h,
+                            family,
+                            size,
+                            weight,
+                            color,
+                            TextAlign::Left,
+                            crisp,
+                        );
+                        left += r.measure_text_width(part, family, size, weight);
+                    }
+                }
+                rest = rest[end..].trim_start();
+                ry += line_h;
             }
         }
         if p.hits.is_empty() && !p.pending && p.error.is_empty() && p.filter != "all" {
@@ -1530,16 +1623,22 @@ impl UiState {
             action: WidgetAction::DocumentMenu,
         });
         if !p.hits.is_empty() {
-            let hint = if vi {
+            let hint = if quick_look {
+                match (vi, p.copies.is_empty()) {
+                    (true, false) => "Space Đóng   ·   F10 Xem bản trùng",
+                    (false, false) => "Space Close   ·   F10 View duplicates",
+                    (true, true) => "Space Đóng    Enter Mở",
+                    (false, true) => "Space Close    Enter Open",
+                }
+            } else if vi {
                 "↑↓ Chọn    Enter Mở    Space Xem khi đã chọn"
             } else {
                 "↑↓ Select    Enter Open    Space Preview selection"
             };
             r.draw_text(
                 &format!(
-                    "{}–{} / {}    ·    {hint}",
-                    first + 1,
-                    (first + visible).min(p.hits.len()),
+                    "{} / {}    ·    {hint}",
+                    p.selected + 1,
                     p.hits.len()
                 ),
                 x,
@@ -1549,7 +1648,7 @@ impl UiState {
                 family,
                 10.5 * fs,
                 500,
-                pal.text_secondary,
+                secondary,
                 TextAlign::Center,
                 crisp,
             );
@@ -1566,7 +1665,7 @@ impl UiState {
                 control_bg: Rgba::u8(34, 39, 46, 0.95),
                 control_hover: Rgba::u8(55, 62, 71, 0.96),
                 text_primary: Rgba::u8(205, 217, 229, 0.98),
-                text_secondary: Rgba::u8(118, 131, 144, 0.96),
+                text_secondary: Rgba::u8(194, 206, 219, 0.96),
                 toggle_off: Rgba::u8(68, 76, 86, 0.95),
             }
         } else {
@@ -1914,32 +2013,18 @@ impl UiState {
         } else if self.show_now_playing() {
             let w = (456.0 * scale).min(CANVAS_W - 16.0);
             if let Some(panel) = &self.documents {
-                return (
-                    w,
-                    (if panel.preview.is_some() || panel.hover_text().is_some() || !panel.error.is_empty() {
-                        158.0
-                            + 61.0
-                                * panel.hits.len().min(
-                                    if scale > 1.12 || self.config.font_scale > 1.15 {
-                                        3
-                                    } else {
-                                        4
-                                    },
-                                ) as f32
-                    } else {
-                        116.0
-                            + 61.0
-                                * panel.hits.len().clamp(
-                                    1,
-                                    if scale > 1.12 || self.config.font_scale > 1.15 {
-                                        3
-                                    } else {
-                                        4
-                                    },
-                                ) as f32
-                    }) * scale,
-                    23.0 * scale,
-                );
+                let (limit, step) = panel.layout(self.config.document_compact, scale, self.config.font_scale);
+                let rows = panel.hits.len().min(limit) as f32;
+                let height = if panel.preview.is_some() {
+                    350.0
+                } else if panel.show_guide() && self.edit_buffer.is_empty() {
+                    222.0
+                } else if panel.hover_text().is_some() || !panel.error.is_empty() {
+                    158.0 + step * rows
+                } else {
+                    116.0 + step * rows.max(1.0)
+                };
+                return (w, height * scale, 23.0 * scale);
             }
             let h = match self.expanded_panel {
                 ExpandedPanel::Focus | ExpandedPanel::Perf => 186.0 * scale,
@@ -2120,7 +2205,10 @@ impl UiState {
         })
     }
     pub fn is_animating(&self) -> bool {
-        if self.documents_animating(){return true;}
+        if self.documents_animating() || (self.expanded && self.documents.is_none()
+            && self.tab_position != self.expanded_panel as u8 as f32) {
+            return true;
+        }
         let edge_tucked = self.is_edge_tucked();
         let lyric_mode = !self.expanded && !edge_tucked && self.is_lyric_pill_active();
         let eq_active = self.media.has_session
@@ -2559,7 +2647,9 @@ impl UiState {
         // Critically-damped exponential spring interpolation (identically silky at 60Hz..360Hz!)
         let (tw, th, tr) = self.target_size();
         let tx = self.target_x(tw);
+        let tab = self.expanded_panel as u8 as f32;
         if self.config.reduce_motion || self.documents.as_ref().is_some_and(|p| p.reduced) {
+            self.tab_position = tab;
             self.cur_w = tw;
             self.cur_h = th;
             self.cur_r = tr;
@@ -2567,6 +2657,10 @@ impl UiState {
         } else {
             let speed = 18.0 * self.config.animation_speed.clamp(0.3, 2.0);
             let alpha = 1.0 - (-speed * dt.clamp(0.001, 0.05)).exp();
+            self.tab_position += (tab - self.tab_position) * alpha;
+            if !self.expanded || self.documents.is_some() || (tab - self.tab_position).abs() < 0.003 {
+                self.tab_position = tab;
+            }
             self.cur_w += (tw - self.cur_w) * alpha;
             self.cur_h += (th - self.cur_h) * alpha;
             self.cur_r += (tr - self.cur_r) * alpha;
@@ -2843,6 +2937,7 @@ impl UiState {
                 Some(WidgetAction::ClearRecentDocuments) if p.query.is_empty() => {
                     if p.confirm_clear {
                         self.config.recent_documents.clear();
+                        self.config.document_opens.clear();
                         p.filter.clear();
                         effects.push(UiEffect::SaveConfig);
                     }
@@ -2854,6 +2949,7 @@ impl UiState {
                         self.config
                             .recent_documents
                             .retain(|path| path != &hit.path);
+                        self.config.retain_document_history();
                         p.filter.clear();
                         effects.push(UiEffect::SaveConfig);
                         self.dirty = true;
@@ -2882,7 +2978,13 @@ impl UiState {
                 Some(WidgetAction::DocumentCopy(i)) => {
                     effects.extend(self.document_aux(i, false));
                 }
-                Some(WidgetAction::CloseDocuments) => effects.push(UiEffect::CloseDocuments(true)),
+                Some(WidgetAction::CloseDocuments) => {
+                    if p.preview.take().is_some() {
+                        self.dirty = true;
+                    } else {
+                        effects.push(UiEffect::CloseDocuments(true));
+                    }
+                }
                 _ => {
                     if let Some(p) = self.documents.as_mut() {
                         p.browsing = false;
@@ -3469,6 +3571,11 @@ impl UiState {
             let p = self.documents.as_mut().unwrap();
             p.hover = None;
             match ch {
+                '\x1b' if p.preview.is_some() && p.results_current(&self.edit_buffer, &self.config.document_filter) => {
+                    p.preview = None;
+                    self.dirty = true;
+                    return effects;
+                }
                 '\x1b' => return vec![UiEffect::CloseDocuments(true)],
                 '\x03' | '\n' => {
                     let i = p.selected;
@@ -6245,44 +6352,31 @@ impl UiState {
         ];
         let tab_pad = 3.0;
         let tab_w = (tab_bar_w - tab_pad * 2.0) / (top_tabs.len() as f32);
+        // Paint the moving marker behind all labels. Hit areas stay fixed.
+        let marker = RectF {
+            x: tab_bar_x + tab_pad + self.tab_position * tab_w,
+            y: top_y + tab_pad,
+            w: (tab_w - 1.5).max(20.0),
+            h: (top_h - tab_pad * 2.0).max(14.0),
+        };
+        let radius = (marker.h * 0.5).max(8.0);
+        let fill = if pal.is_gh {
+            accent.with_alpha(0.20)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.22)
+        };
+        r.fill_rounded_rect(marker.x, marker.y, marker.w, marker.h, radius, fill);
+        r.draw_rounded_rect(marker.x, marker.y, marker.w, marker.h, radius, 1.0, accent.with_alpha(0.65));
         for (i, (panel, lbl)) in top_tabs.iter().enumerate() {
+            debug_assert_eq!(*panel as usize, i);
             let tr_rect = RectF {
                 x: tab_bar_x + tab_pad + i as f32 * tab_w,
-                y: top_y + tab_pad,
-                w: (tab_w - 1.5).max(20.0),
-                h: (top_h - tab_pad * 2.0).max(14.0),
+                ..marker
             };
             let active = self.expanded_panel == *panel;
             let hov = tr_rect.contains(self.mouse_x, self.mouse_y);
-            if active || hov {
-                let bg = if active {
-                    if pal.is_gh {
-                        accent.with_alpha(0.20)
-                    } else {
-                        Rgba::new(1.0, 1.0, 1.0, 0.22)
-                    }
-                } else {
-                    pal.control_hover
-                };
-                r.fill_rounded_rect(
-                    tr_rect.x,
-                    tr_rect.y,
-                    tr_rect.w,
-                    tr_rect.h,
-                    (tr_rect.h * 0.5).max(8.0),
-                    bg,
-                );
-            }
-            if active {
-                r.draw_rounded_rect(
-                    tr_rect.x,
-                    tr_rect.y,
-                    tr_rect.w,
-                    tr_rect.h,
-                    (tr_rect.h * 0.5).max(8.0),
-                    1.0,
-                    accent.with_alpha(0.65),
-                );
+            if hov && !active {
+                r.fill_rounded_rect(tr_rect.x, tr_rect.y, tr_rect.w, tr_rect.h, radius, pal.control_hover);
             }
             r.draw_text(
                 lbl,
@@ -11048,6 +11142,40 @@ fn wrap_lyric_lines<'a>(
     ([trimmed, "", ""], 1)
 }
 
+// Keep a short prefix intact. Start longer excerpts at a word boundary.
+fn excerpt_start(prefix: &str, limit: usize) -> usize {
+    let Some((cut, _)) = prefix.char_indices().rev().nth(limit) else { return 0 };
+    if cut <= 12 { return 0; }
+    prefix[cut..].find(char::is_whitespace).map_or(cut, |i| {
+        prefix.len() - prefix[cut + i..].trim_start().len()
+    })
+}
+
+// Limit DirectWrite measurements even for paths or OCR output without whitespace.
+fn preview_line_end(text: &str, mut fits: impl FnMut(&str) -> bool) -> usize {
+    let mut ends = [0; 128];
+    let mut count = 0;
+    for (i, c) in text.char_indices().take(ends.len()) {
+        ends[count] = i + c.len_utf8();
+        count += 1;
+    }
+    let n = ends[..count].partition_point(|&i| fits(&text[..i]));
+    if n == 0 {
+        return 0;
+    }
+    let end = ends[n - 1];
+    if end < text.len() {
+        if let Some((i, c)) = text[..end]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+        {
+            return i + c.len_utf8();
+        }
+    }
+    end
+}
+
 /// Greedy word-wrapping (1..=3 sub-lines) that fills each line naturally up to `wrap_w`
 /// — matches Spotify's left/right lyric layout with ZERO wasted empty space on the trailing edge!
 fn wrap_lyric_greedy<'a>(
@@ -12014,6 +12142,21 @@ mod tests {
     }
 
     #[test]
+    fn preview_wrapping_keeps_unicode_boundaries() {
+        let prefix = "Bài giảng giới thiệu chuẩn hóa ";
+        assert_eq!(excerpt_start(prefix, 24), 0);
+        let from = excerpt_start(prefix, 12);
+        assert_eq!(&prefix[from..], "chuẩn hóa ");
+        let text = "Tài liệu mới";
+        assert_eq!(
+            &text[..preview_line_end(text, |s| s.chars().count() <= 6)],
+            "Tài "
+        );
+        assert_eq!(preview_line_end("ảnh", |_| false), 0);
+        assert_eq!(preview_line_end("文件名", |s| s.len() <= 6), 6);
+    }
+
+    #[test]
     fn document_hover_is_passive_and_pin_requires_release_on_same_target() {
         let hw = HardwareProfile {
             detected_refresh_hz: 60,
@@ -12065,6 +12208,48 @@ mod tests {
     }
 
     #[test]
+    fn tab_animation_settles_and_respects_reduce_motion() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 5.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.expanded = true;
+        ui.expanded_panel = ExpandedPanel::Quick;
+        ui.tick(0.016);
+        assert!(ui.tab_position > 0.0 && ui.tab_position < 2.0);
+        for _ in 0..60 {
+            ui.tick(0.016);
+        }
+        assert_eq!(ui.tab_position, 2.0);
+        ui.config.reduce_motion = true;
+        ui.expanded_panel = ExpandedPanel::Perf;
+        ui.tick(0.016);
+        assert_eq!(ui.tab_position, 5.0);
+    }
+
+    #[test]
+    fn compact_keeps_preview_and_guide_readable() {
+        let mut panel = crate::documents::Panel { filter: "all".into(), ..Default::default() };
+        assert!(panel.show_guide());
+        assert_eq!(panel.layout(true, 1.25, 1.35), (3, 44.0));
+        assert_eq!(panel.layout(false, 1.0, 1.0), (4, 61.0));
+        panel.filter = "pdf".into();
+        assert!(!panel.show_guide());
+        panel.filter = "all".into();
+        panel.pending = true;
+        assert!(!panel.show_guide());
+        panel.pending = false;
+        panel.preview = Some("Sample".into());
+        assert!(!panel.show_guide());
+        assert_eq!(panel.layout(true, 1.25, 1.35), (1, 61.0));
+    }
+
+    #[test]
     fn document_search_keyboard() {
         let hw = HardwareProfile {
             detected_refresh_hz: 60,
@@ -12101,6 +12286,9 @@ mod tests {
         ui.move_document(1);
         ui.on_char(' ');
         assert!(ui.documents.as_ref().unwrap().preview.is_some());
+        assert!(ui.on_char('\x1b').is_empty());
+        assert!(ui.documents.as_ref().unwrap().preview.is_none());
+        assert_eq!(ui.edit_buffer, "c s");
         assert!(matches!(
             ui.on_char('\r').first(),
             Some(UiEffect::OpenDocument(_))

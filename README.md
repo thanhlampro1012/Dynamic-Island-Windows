@@ -84,21 +84,31 @@ File thực thi sau khi build nằm tại `target/release/dynamic-rust.exe`.
 
 ### Tìm tài liệu trong Island
 
+Khi chưa có lịch sử, bảng tìm kiếm hướng dẫn cách lập chỉ mục và các phím tắt. Bấm **F10 → Danh sách gọn** để ẩn trích đoạn và hiện tối đa ba dòng. Chọn **Hiện trích đoạn** để trở lại. **Space** vẫn mở Xem nhanh đầy đủ sau khi chọn bằng ↑↓.
+
+Trong menu khay Island, chọn **Kiểm tra cập nhật cả ba ứng dụng** để so sánh bản cài Island, PieWheel và Kensaku với GitHub Releases. Thao tác này chỉ tra phiên bản, không tải bản cài hoặc gửi nội dung tìm kiếm. Dấu `?` nghĩa là chưa xác định được phiên bản.
+
 Mở tab **Nhanh** rồi bấm ô **Tìm tài liệu…** ở hàng đầu, chọn **Tìm tài liệu** trong menu khay, hoặc dùng cánh **Island** trên PieWheel. Chọn thư mục và tạo chỉ mục trong Kensaku trước. Đặt `kensaku-cli.exe` cạnh Island, trong `PATH`, hoặc đặt `KENSAKU_CLI` thành đường dẫn tuyệt đối đến CLI. [Tải Kensaku](https://github.com/yjid/kensaku/releases)
 
 Trong tab **Nhanh**, chọn **Tạo chỉ mục → Mở Kensaku**, chọn thư mục chứa tài liệu và đợi quét xong. Bấm **Kiểm tra** để xem số tệp đã lập chỉ mục và tối đa năm thư mục Kensaku đang theo dõi. Nếu còn 0 tệp, kiểm tra lại thư mục đã chọn và chờ quét xong. Khi có tệp, bấm **Quay lại → Tìm tài liệu…** rồi nhập tên tệp.
 
 Nút **Kiểm tra** trong hướng dẫn (cũng có trong menu khay **Giới thiệu và kiểm tra tìm kiếm**) hiển thị phiên bản và đường dẫn Island đang chạy, trạng thái PieWheel, CLI và chỉ mục. Khi thiếu CLI, có thể chọn `kensaku-cli.exe` hoặc mở hướng dẫn cài. Rê vào ô tìm để làm nóng Kensaku, rồi bấm để mở.
 
-Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để xem trích đoạn, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
+Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để mở hoặc đóng Xem nhanh sau khi chọn kết quả, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
 
 Mở **Tạo chỉ mục** để xem trạng thái Kensaku ngay trong tab Nhanh. Island cũng tìm CLI trong thư mục cài Kensaku của Windows và nhận tên bản tải về theo kiến trúc máy.
 
-Giữ chuột trên kết quả khoảng 350 ms để đọc trích đoạn có sẵn hoặc xem đường dẫn nếu chưa có trích đoạn. Di chuột không mở tệp hay thay đổi lựa chọn bàn phím. Bấm **Ghim** để lưu vào tab File. Tên khớp chính xác được ưu tiên, sau đó Island dùng số lần mở trong phiên và thứ tự gần đây để phân hạng các kết quả cùng mức khớp.
+Giữ chuột trên kết quả khoảng 350 ms để xem ảnh thu nhỏ, trích đoạn hoặc đường dẫn. Di chuột không mở tệp hay thay đổi lựa chọn bàn phím. Bấm **Ghim** để lưu vào tab File.
+
+Nhấn **↑/↓** để chọn rồi nhấn **Space** để mở **Xem nhanh**. Island hiển thị trang đầu PDF hoặc ảnh, tô sáng từ khóa trong phần chữ và dùng đường dẫn khi chưa có trích đoạn. Nhấn **Space** lần nữa để đóng. Khi đang gõ truy vấn, Space vẫn nhập dấu cách. Nếu Kensaku trả về các bản trùng, nhấn **F10** trong Xem nhanh để chọn đường dẫn khác (tối đa 10 bản cùng đuôi tệp).
+
+Island tạo ảnh thu nhỏ cục bộ ở luồng nền, cạnh dài tối đa 512 px. Tệp trên đường dẫn UNC, tệp có cờ offline và tệp lớn hơn 100 MiB được bỏ qua. Ảnh nguồn trên 64 triệu điểm ảnh cũng được bỏ qua.
+
+Tên khớp chính xác được ưu tiên. Với các kết quả cùng mức khớp, Island dùng số lần mở và thứ tự gần đây. Số lần mở được lưu trong cấu hình cho tối đa 5 tệp gần đây. Xóa một tệp khỏi lịch sử cũng xóa số lần mở của tệp đó.
 
 Khi hướng dẫn **Tạo chỉ mục** đang hiển thị, Island kiểm tra lại số tệp mỗi 8 giây. Kensaku phụ trách quét và theo dõi thay đổi trong thư mục đã chọn. Bật theo dõi thư mục trong Kensaku nếu muốn tự cập nhật tệp mới.
 
-Nhấn **F10** để xem trích đoạn, ghim hoặc bỏ ghim tệp trong tab **File**, đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
+Nhấn **F10** để mở Xem nhanh, ghim hoặc bỏ ghim tệp trong tab **File**, đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
 
 Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
 
