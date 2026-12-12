@@ -27,7 +27,7 @@
 - **Giao diện GitHub Dark Dimmed mặc định**: Tông `#22272e` / `#2d333b`, viền `#444c56`, chữ `#cdd9e5`, điểm nhấn `#539bf5` (vẫn có thể đổi sang các preset `Liquid`, `Crystal`, `Frosted`, `Smoked` trong Cài đặt).
 - **1-chạm Tắt/Bật Mic toàn máy (Global Mic Mute)**: Click thẳng vào chấm cam/đỏ trên Island (hoặc chip *Tắt/bật mic* trên vòng phụ PieWheel) để mute/unmute mic tức thì khi họp Meet, Zoom, Discord.
 - **Clipboard nhanh & Ghim sẵn**: Tự động lưu 8 mục vừa copy + danh sách ghim cố định (không cần rời cửa sổ hay mở `Win+V`).
-- **Trợ lý Clipboard (Mini Preview)**: Khi copy mã màu HEX (`#539bf5`), biểu thức toán học (`(12+8)*3`), hoặc cụm tiếng Anh ngắn → Island hiện ngay swatch màu / kết quả / bản dịch EN→VI (click để copy kết quả).
+- **Trợ lý Clipboard (Mini Preview)** hiển thị mã màu HEX và kết quả phép tính ngay trên máy. **Dịch online (EN → VI)** mặc định tắt, kể cả khi nâng cấp. Khi bật cả hai tùy chọn, Island có thể tự gửi cụm từ vừa sao chép đến Google Translate. Giữ tùy chọn dịch tắt nếu bạn thường sao chép nội dung riêng tư.
 - **Live Activity nền**: Theo dõi tiến trình tải file trong thư mục `Downloads` (`.crdownload` / `.part` / `.tmp`) và đồng hồ đếm ngược tức thì ngay trên viên thuốc.
 - **Quick Toggles 1 chạm**: Hàng nút nhanh cho **Mic**, **Không làm phiền (DND)**, **Chụp màn hình vùng chọn**, **Bluetooth Settings**, và **Ghost Mode** (ẩn khỏi OBS/chia sẻ màn hình).
 - **Quick Capture & Hẹn giờ tức thì**: Mở từ menu khay (*Ghi chú nhanh & Hẹn giờ*), tab *Nhanh*, hoặc chip *Ghi chú nhanh* trên vòng phụ PieWheel để ghi nhanh 1 dòng vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` hoặc gõ `10m Họp nhóm` / `/t 90s` để đếm ngược ngay.
@@ -43,7 +43,7 @@
 | :--- | :--- | :--- |
 | Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | **Island** (HUD) | PieWheel gửi qua `WM_COPYDATA`; Island đang ẩn thì PieWheel tự hiện balloon ở khay. |
 | Tìm tài liệu | **Island + Kensaku** | PieWheel gửi `document_search` kèm truy vấn tối đa 160 ký tự và bộ lọc tùy chọn. Island trả 0 khi ẩn hoặc nhường màn hình cho ứng dụng toàn màn hình. |
-| Làm nóng chỉ mục | **Kensaku CLI** | PieWheel gửi `prewarm` khi mở vòng. Island giữ phiên MCP tối đa 60 giây sau khi đóng bảng. |
+| Làm nóng chỉ mục | **Kensaku CLI** | PieWheel gửi `prewarm` khi mở vòng. Sau khi đóng bảng, Island giữ phiên MCP 20 giây ở chế độ `ultra-low` và 60 giây ở các chế độ khác. Mở lại trong khoảng này sẽ dùng lại phiên tìm kiếm. |
 | Chụp vùng màn hình | **PieWheel SnapLens** (OCR, QR, ghim ảnh, bóc bảng) | Nút *Chụp vùng* trên Island mở SnapLens; không có PieWheel thì mở Snipping Tool như cũ. |
 | Lịch sử clipboard & Mini Preview | **Island** | PieWheel báo Island tạm bỏ qua clipboard khi Text Tools copy/dán tạm → lịch sử không bị rác. |
 | Ghi chú nhanh, Tắt mic | **Island** | Vòng phụ cánh 6h của PieWheel có chip gọi sang Island (thay cho phím tắt toàn máy cũ). |
@@ -131,3 +131,13 @@ powershell -NoProfile -File .\scripts\test-documents.ps1 -Cli C:\test\kensaku-cl
 ```
 
 Script đo 20 lượt đổi truy vấn và bộ lọc liên tiếp, thử tiếng Việt có và không dấu, dựng trang PDF đầu tiên, rồi kiểm tra hủy và thả qua OLE vào thư mục tạm. Test dùng trực tiếp Windows Shell, không di chuột và không gửi tệp ra ngoài. Thời gian worker không bao gồm debounce hay vẽ giao diện.
+
+### Theo dõi tìm kiếm dài hạn trên Windows
+
+Chạy bằng PowerShell với bộ dữ liệu thử nghiệm ở trên. Lệnh mặc định chạy hai giờ. Dùng `-Seconds 15` để thử nhanh.
+
+```powershell
+powershell -NoProfile -File .\scripts\soak-documents.ps1 -Cli C:\test\kensaku-cli.exe -Index C:\test\index-data -SamplePdf C:\test\docs\Bai_giang.pdf
+```
+
+Bài test gửi một đợt đổi bộ lọc sau mỗi 5 giây vào cùng worker tìm kiếm. Mỗi đợt phải trả đúng PDF mẫu. Thư mục `target\soak` chứa trạng thái, độ trễ và CSV lấy mẫu mỗi 30 giây cho worker, Kensaku CLI và các app đang chạy. So sánh CPU tích lũy, bộ nhớ riêng và handle theo từng PID. PASS xác nhận truy vấn và thời lượng, không tự kết luận về rò rỉ bộ nhớ. Bài test không điều khiển giao diện.

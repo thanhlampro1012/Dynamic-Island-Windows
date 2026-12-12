@@ -194,6 +194,7 @@ pub enum WidgetAction {
     CloseDocuments,
     OpenNotesFile,
     ToggleClipPreview,
+    ToggleOnlineClipTranslation,
     ToggleLiveActivities,
     CopyHudText(String),
     FocusField(FieldId),
@@ -397,6 +398,8 @@ pub struct UiState {
     pub mouse_y: f32,
     pub active_slider: Option<(SliderId, RectF, f32, f32)>,
     pub focused_field: Option<FieldId>,
+    caret_on: bool,
+    next_blink: Option<Instant>,
     pub edit_buffer: String,
     pub documents: Option<crate::documents::Panel>,
     pub edit_select_all: bool,
@@ -547,6 +550,8 @@ impl UiState {
             mouse_y: -100.0,
             active_slider: None,
             focused_field: None,
+            caret_on: true,
+            next_blink: None,
             edit_buffer: String::new(),
             documents: None,
             edit_select_all: false,
@@ -1071,14 +1076,7 @@ impl UiState {
         let iy = y + 24.0 * s;
         r.fill_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, pal.control_bg.with_alpha(fade));
         r.draw_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, 1.0, accent.with_alpha(fade));
-        let caret = !p.browsing
-            && !self.edit_select_all
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .div_euclid(500)
-                .is_multiple_of(2);
+        let caret = !p.browsing && !self.edit_select_all && self.caret_on;
         let input = if self.edit_buffer.is_empty() {
             format!(
                 "{}{}",
@@ -1695,7 +1693,9 @@ impl UiState {
                 self.on_system_hud(SystemHudKind::ClipMath { expr, result });
             }
             ClipPreview::Translate { translated, .. } => {
-                self.on_system_hud(SystemHudKind::ClipTranslate { translated });
+                if self.config.can_translate_clip() {
+                    self.on_system_hud(SystemHudKind::ClipTranslate { translated });
+                }
             }
         }
     }
@@ -1758,12 +1758,14 @@ impl UiState {
     }
 
     pub fn wants_live_sys_stats(&self) -> bool {
-        self.config.show_sys_stats
-            || (self.show_now_playing() && self.expanded_panel == ExpandedPanel::Perf)
+        self.documents.is_none()
+            && (self.config.show_sys_stats
+                || (self.show_now_playing() && self.expanded_panel == ExpandedPanel::Perf))
     }
 
     pub fn wants_live_spectrum(&self) -> bool {
-        self.media.has_session
+        self.documents.is_none()
+            && self.media.has_session
             && self.media.is_playing
             && !self.is_edge_tucked()
             && self.config.visualizer_style != "classic"
@@ -2194,8 +2196,20 @@ impl UiState {
             || (self.cur_x - tx).abs() > 0.35
     }
 
-    /// Returns true ONLY when pixels actually change every frame (springs, live EQ, lyric transitions, FPS overlay, blinking caret).
-    /// Static deadline timers (Volume HUD, notification banner, hover/collapse delay, steady lyric lines, idle trim) do NOT spin the GPU!
+    fn caret_blinks(&self) -> bool {
+        match self.focused_field {
+            None | Some(FieldId::QuickCapture) => false,
+            Some(FieldId::DocumentQuery) => !self.edit_select_all
+                && self.documents.as_ref().is_some_and(|panel| !panel.browsing),
+            Some(_) => !self.edit_select_all,
+        }
+    }
+
+    fn tab_animating(&self) -> bool {
+        self.expanded && self.documents.is_none()
+            && self.tab_position != self.expanded_panel as u8 as f32
+    }
+
     fn documents_animating(&self) -> bool {
         self.documents.as_ref().is_some_and(|p| {
             p.opened.is_some_and(|t| t.elapsed().as_millis() < 180)
@@ -2205,8 +2219,11 @@ impl UiState {
         })
     }
     pub fn is_animating(&self) -> bool {
-        if self.documents_animating() || (self.expanded && self.documents.is_none()
-            && self.tab_position != self.expanded_panel as u8 as f32) {
+        // Search replaces the entire media card, including EQ and scrolling lyrics.
+        if self.documents.is_some() {
+            return self.documents_animating() || self.is_spring_moving();
+        }
+        if self.tab_animating() {
             return true;
         }
         let edge_tucked = self.is_edge_tucked();
@@ -2259,7 +2276,6 @@ impl UiState {
             || wavy_active
             || lyric_animating
             || title_marquee_active
-            || self.focused_field.is_some()
     }
 
     /// Returns the exact microseconds until the earliest one-shot UI deadline expires so the main loop
@@ -2275,6 +2291,9 @@ impl UiState {
                 });
             }
         };
+        if self.caret_blinks() {
+            consider(self.next_blink.or(Some(now)));
+        }
         consider(self.documents.as_ref().and_then(|p| p.hover.as_ref()?.due));
         if self.index_guide_visible() {
             consider(self.index_refresh_at);
@@ -2348,7 +2367,7 @@ impl UiState {
     /// Returns desired frame interval in microseconds for continuous animations only:
     /// - Caps collapsed lyric transitions and Auto springs to 120Hz unless the user explicitly
     ///   selects higher `target_fps` or `uncap_fps` (never forces spin just for `show_fps_overlay`!)
-    /// - 20Hz/30Hz when ONLY tiny EQ bars are moving, 4Hz for blinking caret (near-0% GPU/CPU!)
+    /// - 20Hz/30Hz for EQ bars. Caret blinks use one-shot deadlines.
     pub fn desired_frame_us(&self, effective_hz: u32) -> u64 {
         let explicit_high_hz = self.config.target_fps > 0 || self.config.uncap_fps;
         let full_us = (1_000_000 / effective_hz.clamp(30, 500) as u64).max(1800);
@@ -2370,7 +2389,7 @@ impl UiState {
             && (self.lyric_anim < 0.999 || self.is_spring_moving())
         {
             lyric_trans_us
-        } else if self.is_spring_moving() || self.documents_animating() {
+        } else if self.tab_animating() || self.is_spring_moving() || self.documents_animating() {
             auto_spring_us
         } else if self.show_now_playing() && self.has_expanded_lyrics() && self.lyric_anim < 0.999
         {
@@ -2401,8 +2420,8 @@ impl UiState {
                 50_000 // 20Hz ultra-low-GPU EQ when collapsed pill
             }
         } else {
-            // Caret blink only
-            250_000
+            // Defensive fallback for other visual transitions.
+            auto_spring_us
         }
     }
 
@@ -2443,6 +2462,17 @@ impl UiState {
     pub fn tick(&mut self, dt: f32) -> Vec<UiEffect> {
         let mut effects = Vec::new();
         let now = Instant::now();
+
+        if self.caret_blinks() {
+            if self.next_blink.is_none_or(|at| now >= at) {
+                self.caret_on = self.next_blink.is_none() || !self.caret_on;
+                self.next_blink = Some(now + std::time::Duration::from_millis(500));
+                self.dirty = true;
+            }
+        } else {
+            self.next_blink = None;
+            self.caret_on = true;
+        }
 
         if let Some(hover) = self.documents.as_mut().and_then(|p| p.hover.as_mut()) {
             if hover.due.is_some_and(|due| due <= now) {
@@ -3380,6 +3410,10 @@ impl UiState {
                 }
                 WidgetAction::ToggleClipPreview => {
                     self.config.show_clipboard_preview = !self.config.show_clipboard_preview;
+                    effects.push(UiEffect::SaveConfig);
+                }
+                WidgetAction::ToggleOnlineClipTranslation => {
+                    self.config.online_clip_translation = !self.config.online_clip_translation;
                     effects.push(UiEffect::SaveConfig);
                 }
                 WidgetAction::ToggleLiveActivities => {
@@ -9781,6 +9815,24 @@ impl UiState {
                     crisp,
                 );
 
+                y = self.draw_toggle_row(
+                    r,
+                    inner_x,
+                    y,
+                    row_w,
+                    view_y,
+                    view_h,
+                    tr.clip_translation_title,
+                    tr.clip_translation_sub,
+                    self.config.online_clip_translation,
+                    WidgetAction::ToggleOnlineClipTranslation,
+                    accent,
+                    family,
+                    fscale,
+                    base_w,
+                    crisp,
+                );
+
                 let live_act_on = self.config.show_live_activities;
                 y = self.draw_toggle_row(
                     r,
@@ -10577,13 +10629,7 @@ impl UiState {
         );
 
         let text = if focused {
-            let blink = (SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                / 500)
-                .is_multiple_of(2);
-            if blink && !self.edit_select_all {
+            if self.caret_on && !self.edit_select_all {
                 format!("{}|", self.edit_buffer)
             } else {
                 self.edit_buffer.clone()
@@ -12208,6 +12254,47 @@ mod tests {
     }
 
     #[test]
+    fn document_search_only_wakes_for_visible_changes() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 5.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.media.has_session = true;
+        ui.media.is_playing = true;
+        ui.config.visualizer_style = "bars".into();
+        ui.config.show_sys_stats = true;
+        ui.open_documents(String::new());
+        ui.documents.as_mut().unwrap().opened = None;
+        for _ in 0..60 {
+            ui.tick(0.016);
+        }
+        assert!(!ui.is_animating());
+        assert!(!ui.wants_live_spectrum());
+        assert!(!ui.wants_live_sys_stats());
+        assert!(ui.next_deadline_us().is_some_and(|us| us <= 500_000));
+        ui.dirty = false;
+        ui.next_blink = Some(Instant::now());
+        ui.tick(0.016);
+        assert!(!ui.caret_on && ui.dirty);
+
+        ui.documents.as_mut().unwrap().browsing = true;
+        ui.tick(0.016);
+        assert!(ui.next_deadline_us().is_none());
+        ui.documents.as_mut().unwrap().browsing = false;
+        ui.edit_select_all = true;
+        ui.tick(0.016);
+        assert!(ui.next_deadline_us().is_none());
+        ui.documents = None;
+        ui.focused_field = None;
+        assert!(ui.wants_live_spectrum() && ui.wants_live_sys_stats());
+    }
+
+    #[test]
     fn tab_animation_settles_and_respects_reduce_motion() {
         let hw = HardwareProfile {
             detected_refresh_hz: 60,
@@ -12226,6 +12313,13 @@ mod tests {
             ui.tick(0.016);
         }
         assert_eq!(ui.tab_position, 2.0);
+        ui.expanded_panel = ExpandedPanel::Focus;
+        for _ in 0..60 {
+            ui.tick(0.016);
+        }
+        ui.expanded_panel = ExpandedPanel::Perf;
+        assert!(!ui.is_spring_moving() && ui.is_animating());
+        assert_eq!(ui.desired_frame_us(60), 16_666);
         ui.config.reduce_motion = true;
         ui.expanded_panel = ExpandedPanel::Perf;
         ui.tick(0.016);

@@ -4,6 +4,11 @@ All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
 ## v1.11.0 (2026-12-12)
 
+- Giữ nguyên file cấu hình khi đọc lỗi, vượt giới hạn 256 KiB hoặc không thay thế được file. Sau khi sửa file, tải lại cấu hình trước khi lưu.
+- Tách dịch clipboard qua Google Translate thành tùy chọn mặc định tắt. Xem màu và tính toán vẫn chạy cục bộ.
+- Hiện trước kết quả cho tên có chữ liền số như HW1, giữ tệp đang chọn khi cập nhật thứ hạng và ngừng chờ truy vấn cũ.
+- Giảm số lần vẽ khi bảng tài liệu che hiệu ứng nhạc. Chuyển tab cùng kích thước theo nhịp animation.
+- Chế độ ultra-low giải phóng phiên Kensaku sau 20 giây nghỉ. Các chế độ khác giữ phiên 60 giây.
 - Tìm ngay khi nhận truy vấn từ PieWheel hoặc đổi bộ lọc. Giảm cấp phát khi tìm tiếng Việt và đọc phản hồi Kensaku.
 - Sửa lỗi kéo tệp có đường dẫn dùng dấu `/` vào Windows Shell.
 - Thêm Xem nhanh cho PDF và ảnh, hiển thị bản trùng, hướng dẫn tìm kiếm và chế độ danh sách gọn trong F10.

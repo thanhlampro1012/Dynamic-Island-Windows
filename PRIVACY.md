@@ -1,21 +1,24 @@
 # Privacy Policy: Rustamic (Dynamic Rust)
 
-_Last updated: December 7, 2026_
+_Last updated: December 12, 2026_
 
 Rustamic ("the app") is a Windows desktop utility that shows a Dynamic Island–style overlay with media playback, optional live synced lyrics, volume, clock and system information.
 
-## Data collection
-**The app does not collect, store, sell or share any personal data.**
+## Clipboard and document search
 
-- No account, sign-in or registration.
-- No analytics, telemetry, advertising or crash-reporting SDKs.
-- No cookies, device identifiers, or tracking headers.
+The app keeps clipboard history in memory. Pinned snippets and file references persist in the local configuration. Treat that file as private.
 
-## Optional Live Synced Lyrics lookup
-When **Live Synced Lyrics** is enabled (you can turn it off at any time in **Rustamic Studio → Island Behavior** for 100% offline operation), the app sends read-only HTTPS requests to public lyrics databases ([LRCLIB](https://lrclib.net) and NetEase Cloud Music fallback) containing **only** the currently playing track's title, artist, album name, and duration so it can display time-synced lyrics. For YouTube / YouTube Music Official MVs, the app also performs a privacy-preserving k-anonymity lookup against [SponsorBlock](https://sponsor.ajay.app) sending **only** the first 4 hex characters of the SHA-256 hash of the video ID so non-music MV intros stay in sync. No personal data, user identifiers, cookies, or browsing history are sent, and cached lyric files are stored only locally inside the app's own cache folder. Live Synced Lyrics is disabled for Apple Music.
+**Clipboard Mini Preview** (Trợ lý Clipboard nhanh) is enabled by default. The app checks copied text locally for previews such as colors and arithmetic. **Online translation (EN → VI)** is off by default, including when upgrading from versions without this option. When both settings are enabled, the app can automatically send short text that looks like English to Google Translate (`translate.googleapis.com`) over HTTPS. The filter can mistake sensitive text for a phrase. Keep online translation off to use local previews without sending copied text for translation.
+
+Document search uses a local Kensaku index. Island passes the search terms to Kensaku on this device. The index is managed separately by Kensaku. Island saves up to five recent document paths and their usage counts in `config.json`. Dragging a file to another app makes it available to that app.
+
+## Network requests
+
+- Live Synced Lyrics can send track details such as title, artist, album and duration to lyrics services including LRCLIB. The app can query YouTube and YouTube Music to identify videos and use a short hash prefix of the video ID to look up timing information on SponsorBlock. Lyrics may be cached locally.
+- Checking for updates contacts GitHub for release information.
+- These services can see your IP address. Disabling lyrics leaves other features such as translation available.
 
 ## Information processed locally
-To provide its features, the app reads the following on your device only. None of it ever leaves your computer:
 
 | Information | Purpose |
 |---|---|
@@ -27,16 +30,11 @@ To provide its features, the app reads the following on your device only. None o
 | CPU / RAM usage, battery status, display refresh rate | Optional telemetry shown inside the Island |
 | Visible browser window titles (only when no media session exists) | Fall back to detecting a playing YouTube tab |
 
-This information is held in memory only while the app runs and is discarded when it closes.
+Some media details can also be used for the network requests described above.
 
 ## Local settings
-Your preferences (theme, size, font, etc.) are saved in a local `config.json` file inside the app's own data folder. You can delete it at any time by uninstalling the app or using **Reset All Settings**.
-
-## Children
-The app does not knowingly collect any information from anyone, including children under 13.
-
-## Changes
-If this policy changes, the updated version will be published at this same address.
+Your preferences (theme, size, font, etc.) are saved in a local `config.json` file inside the app's own data folder.
 
 ## Contact
-Questions: open an issue at https://github.com/AndrewQng/DynamicRust/issues
+
+For questions, open an issue at https://github.com/thanhlampro1012/Dynamic-Island-Windows/issues. Omit private paths, clipboard contents and configuration files.

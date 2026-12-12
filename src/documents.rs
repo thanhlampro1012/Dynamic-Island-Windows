@@ -1,5 +1,5 @@
 pub use crate::search_core::highlight;
-use crate::search_core::{accent_pattern, folded, read_reply};
+use crate::search_core::{accent_pattern, folded, read_reply_while};
 // One read-only Kensaku MCP session per open search panel.
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -103,6 +103,43 @@ mod tests {
     }
 
     #[test]
+    fn first_page_only_for_plain_mixed_tokens() {
+        for q in ["fp hw1", "FP-HW2.pdf", "bài lab12"] {
+            assert!(needs_first_page(q), "{q}");
+        }
+        for q in [
+            "", "2026", "fp hw", "fp hw 1", "re:hw1", "in:dir1", "\"hw1\"",
+        ] {
+            assert!(!needs_first_page(q), "{q}");
+        }
+        assert_eq!(SearchPass::FirstPage.page_size("ext:pdf"), 6);
+        assert_eq!(SearchPass::Ranked.page_size("ext:pdf"), 18);
+        assert_eq!(SearchPass::FirstPage.page_size(""), 10);
+        assert_eq!(SearchPass::Ranked.page_size(""), 50);
+    }
+
+    #[test]
+    fn refinement_cannot_replace_the_selected_file() {
+        let hit = |path: &str| Hit {
+            path: path.into(),
+            snippet: None,
+            modified: 0,
+        };
+        let mut panel = Panel {
+            query: "hw1".into(),
+            hits: vec![hit("old.pdf")],
+            browsing: true,
+            ..Default::default()
+        };
+        panel.accept_hits(vec![hit("hw1.pdf")], &[], &Default::default());
+        assert_eq!(panel.hits[panel.selected].path, Path::new("old.pdf"));
+        assert_eq!(panel.hits.len(), 2);
+        panel.stale = true;
+        panel.accept_hits(vec![hit("new.pdf")], &[], &Default::default());
+        assert_eq!(panel.hits, [hit("new.pdf")]);
+    }
+
+    #[test]
     fn highlights_original_unicode_offsets() {
         let s = "Bài: CƠ SỞ DỮ LIỆU.";
         let (a, b) = highlight(s, "co so du lieu").unwrap();
@@ -116,8 +153,14 @@ mod tests {
     fn rapid_filter_changes_return_the_latest_pdf() {
         let pdf = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
         let worker = Worker::start(None, Duration::from_secs(8), || {});
+        let soak = env::var("ISLAND_SOAK_SECONDS").ok().map(|value| {
+            let secs = value.parse::<u64>().expect("invalid soak duration");
+            assert!((1..=14_400).contains(&secs));
+            Duration::from_secs(secs)
+        });
+        let start = std::time::Instant::now();
         let mut samples = Vec::new();
-        for round in 0..20 {
+        for round in 0.. {
             let id = round * 4;
             worker.request(id, Task::Find("co".into(), "ext:docx".into()));
             worker.request(id + 1, Task::Find("co so".into(), "type:image".into()));
@@ -141,11 +184,20 @@ mod tests {
                 samples.push(started.elapsed());
                 break;
             }
+            if let Some(duration) = soak {
+                if start.elapsed() >= duration {
+                    break;
+                }
+                thread::sleep(duration.saturating_sub(start.elapsed()).min(Duration::from_secs(5)));
+            } else if samples.len() == 20 {
+                break;
+            }
         }
         samples.sort_unstable();
+        let n = samples.len();
         eprintln!(
-            "20 bursts, worker first PDF p50 {:?}, p95 {:?}",
-            samples[9], samples[18]
+            "{n} bursts, worker first PDF p50 {:?}, p95 {:?}, max {:?}",
+            samples[(n - 1) / 2], samples[(n * 95).div_ceil(100) - 1], samples[n - 1]
         );
     }
 
@@ -229,6 +281,35 @@ pub struct Panel {
     pub error: String,
 }
 
+// In Kensaku, fetching a large page for tokens like HW1 can be much
+// slower than fetching the visible rows. Leave advanced query syntax alone.
+fn needs_first_page(query: &str) -> bool {
+    query
+        .chars()
+        .all(|c| c.is_alphanumeric() || c.is_whitespace() || matches!(c, '-' | '_' | '.'))
+        && query
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0].is_ascii_alphabetic() && pair[1].is_ascii_digit())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SearchPass {
+    FirstPage,
+    Ranked,
+}
+
+impl SearchPass {
+    fn page_size(self, scope: &str) -> u8 {
+        match (self, scope.is_empty()) {
+            (Self::FirstPage, true) => 10,
+            (Self::FirstPage, false) => 6,
+            (Self::Ranked, true) => 50,
+            (Self::Ranked, false) => 18,
+        }
+    }
+}
+
 fn rank_by_name(hits: &mut [Hit], query: &str) {
     let query = folded(query.trim());
     hits.sort_by_cached_key(|h| {
@@ -298,12 +379,19 @@ impl Panel {
             (std::cmp::Reverse(count), pos.unwrap_or(usize::MAX))
         });
         rank_by_name(&mut hits, &self.query);
-        self.selected = self
-            .hits
-            .get(self.selected)
-            .filter(|_| self.browsing && !self.stale)
-            .and_then(|old| hits.iter().position(|h| h.path == old.path))
-            .unwrap_or(0);
+        // A larger page can reorder candidates. Never retarget Enter or
+        // mouse release if an actively browsed hit falls outside the top six.
+        self.selected = match self.hits.get(self.selected) {
+            Some(old) if self.browsing && !self.stale => hits
+                .iter()
+                .position(|h| h.path == old.path)
+                .unwrap_or_else(|| {
+                    let index = self.selected.min(hits.len());
+                    hits.insert(index, old.clone());
+                    index
+                }),
+            _ => 0,
+        };
         if self.stale
             || !self
                 .hits
@@ -368,7 +456,8 @@ impl Worker {
         let wanted = latest.clone();
         thread::spawn(move || {
             let mut client = None;
-            while let Ok(mut request) = requests.recv() {
+            let mut queued = None;
+            while let Some(mut request) = queued.take().or_else(|| requests.recv().ok()) {
                 // Collapse queued keystrokes while the previous request was running.
                 while let Ok(newer) = requests.try_recv() {
                     request = newer;
@@ -386,16 +475,39 @@ impl Worker {
                     let client = client.as_mut().unwrap();
                     match task {
                         Task::Warm => Ok(Output::Hits(Vec::new())),
-                        Task::Find(query, filter) => Ok(Output::Hits(client.search(
-                            &query,
-                            &filter,
-                            || wanted.load(Ordering::Acquire) == id,
-                            |hits| {
-                                if send.send((id, Ok(Output::Hits(hits.to_vec())))).is_ok() {
+                        Task::Find(query, filter) => {
+                            let current = || wanted.load(Ordering::Acquire) == id;
+                            let publish = |hits: &[Hit]| {
+                                if current()
+                                    && send.send((id, Ok(Output::Hits(hits.to_vec())))).is_ok()
+                                {
                                     wake();
                                 }
-                            },
-                        )?)),
+                            };
+                            if needs_first_page(&query) {
+                                let first = client.hits(
+                                    &query,
+                                    &filter,
+                                    SearchPass::FirstPage,
+                                    &current,
+                                )?;
+                                if !first.is_empty() && current() {
+                                    publish(&first);
+                                    // Give typing and Quick Look priority over the larger
+                                    // ranked request. Reuse the same read-only MCP session.
+                                    match requests.recv_timeout(Duration::from_millis(300)) {
+                                        Ok(next) => queued = Some(next),
+                                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                            return Ok(Output::Hits(first))
+                                        }
+                                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                    }
+                                }
+                            }
+                            Ok(Output::Hits(
+                                client.search(&query, &filter, current, publish)?,
+                            ))
+                        }
                         Task::Preview { path, query } => {
                             let text = client.excerpt(&path, &query, 256).unwrap_or_default();
                             if send.send((id, Ok(Output::Preview(text)))).is_err() {
@@ -640,7 +752,7 @@ impl Client {
             id: 0,
             timeout,
         };
-        client.rpc("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"DynamicIsland","version":"1"}}))?;
+        client.rpc("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"DynamicIsland","version":"1"}}), || true)?;
         writeln!(
             client.input,
             "{}",
@@ -654,14 +766,13 @@ impl Client {
         &mut self,
         query: &str,
         scope: &str,
-        limit: u8,
+        pass: SearchPass,
         current: &impl Fn() -> bool,
     ) -> Result<Vec<Hit>, String> {
         let mut hits = Vec::new();
-        let mut args =
-            json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{18}});
+        let mut args = json!({"query":format!("{scope} {query}"),"page_size":pass.page_size(scope)});
         while current() {
-            let mut data = self.call("search", args.clone())?;
+            let mut data = self.call_while("search", args.clone(), current)?;
             if !current() {
                 return Ok(Vec::new());
             }
@@ -708,8 +819,8 @@ impl Client {
                 }
             }
             rank_by_name(&mut hits, query);
-            if hits.len() >= limit as usize {
-                hits.truncate(limit as usize);
+            if pass == SearchPass::FirstPage || hits.len() >= 6 {
+                hits.truncate(6);
                 return Ok(hits);
             }
             let Some(next) = data["next_cursor"].as_str() else {
@@ -748,7 +859,7 @@ impl Client {
         current: impl Fn() -> bool,
         publish: impl Fn(&[Hit]),
     ) -> Result<Vec<Hit>, String> {
-        let mut hits = self.hits(query, scope, 6, &current)?;
+        let mut hits = self.hits(query, scope, SearchPass::Ranked, &current)?;
         if !hits.is_empty() && current() {
             publish(&hits);
         }
@@ -771,7 +882,12 @@ impl Client {
         if let Some(pattern) = accent_pattern(&normalized) {
             // Bound this secondary lookup for interactive typing. Verify the entire
             // accent-folded phrase before inserting any candidate from the token search.
-            for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6, &current)? {
+            for mut hit in self.hits(
+                &format!("re:\"{pattern}\""),
+                scope,
+                SearchPass::Ranked,
+                &current,
+            )? {
                 if !current() || hits.len() == 6 {
                     break;
                 }
@@ -796,7 +912,12 @@ impl Client {
         Ok(hits)
     }
 
-    fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn rpc(
+        &mut self,
+        method: &str,
+        params: Value,
+        current: impl Fn() -> bool,
+    ) -> Result<Value, String> {
         self.id += 1;
         writeln!(
             self.input,
@@ -805,11 +926,20 @@ impl Client {
         )
         .map_err(|e| e.to_string())?;
         self.input.flush().map_err(|e| e.to_string())?;
-        read_reply(&self.lines, self.id, self.timeout)
+        read_reply_while(&self.lines, self.id, self.timeout, current)
     }
 
     fn call(&mut self, name: &str, args: Value) -> Result<Value, String> {
-        let result = self.rpc("tools/call", json!({"name":name,"arguments":args}))?;
+        self.call_while(name, args, || true)
+    }
+
+    fn call_while(
+        &mut self,
+        name: &str,
+        args: Value,
+        current: impl Fn() -> bool,
+    ) -> Result<Value, String> {
+        let result = self.rpc("tools/call", json!({"name":name,"arguments":args}), current)?;
         let text = result["content"][0]["text"]
             .as_str()
             .ok_or("Invalid Kensaku response")?;

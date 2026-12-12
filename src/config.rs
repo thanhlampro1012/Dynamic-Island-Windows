@@ -7,41 +7,44 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
-    pub glass_preset: String,       // "github-dark-dimmed" | "liquid" | "frosted" | "smoked" | "crystal"
-    pub glass_opacity: f32,         // 0.20..0.88
-    pub specular_intensity: f32,    // 0.0..1.0
-    pub shadow_intensity: f32,      // 0.0..1.0 (0.0 = Off)
-    pub accent_color: String,       // hex color
-    pub dock_position: String,      // "taskbar-left" | "top-center" | "top-left" | "top-right" | "custom"
-    pub top_offset: i32,            // 0..60
-    pub horizontal_offset: i32,     // -300..300
-    pub custom_x: i32,              // legacy primary-monitor DIP anchor X (-1 = unset)
-    pub custom_y: i32,              // legacy primary-monitor DIP anchor Y (-1 = unset)
+    // Never autosave fallback settings over a file we could not load.
+    #[serde(skip)]
+    pub(crate) load_failed: bool,
+    pub glass_preset: String, // "github-dark-dimmed" | "liquid" | "frosted" | "smoked" | "crystal"
+    pub glass_opacity: f32,   // 0.20..0.88
+    pub specular_intensity: f32, // 0.0..1.0
+    pub shadow_intensity: f32, // 0.0..1.0 (0.0 = Off)
+    pub accent_color: String, // hex color
+    pub dock_position: String, // "taskbar-left" | "top-center" | "top-left" | "top-right" | "custom"
+    pub top_offset: i32,       // 0..60
+    pub horizontal_offset: i32, // -300..300
+    pub custom_x: i32,         // legacy primary-monitor DIP anchor X (-1 = unset)
+    pub custom_y: i32,         // legacy primary-monitor DIP anchor Y (-1 = unset)
     pub custom_screen_x: Option<i32>, // multi-monitor virtual-screen physical anchor X (supports negative coords)
     pub custom_screen_y: Option<i32>, // multi-monitor virtual-screen physical anchor Y (supports negative coords)
     pub monitor_anchor_x: Option<i32>, // virtual-screen physical X identifying the target monitor for presets
     pub monitor_anchor_y: Option<i32>, // virtual-screen physical Y identifying the target monitor for presets
-    pub scale: f32,                 // 0.85..1.25
-    pub hover_to_open: bool,        // auto-expand on hover
-    pub hover_open_delay_ms: u32,   // 0..1000
-    pub instant_collapse: bool,     // collapse immediately when cursor leaves border
-    pub auto_collapse_ms: u32,      // 0..12000 (used when instant_collapse is false)
+    pub scale: f32,                    // 0.85..1.25
+    pub hover_to_open: bool,           // auto-expand on hover
+    pub hover_open_delay_ms: u32,      // 0..1000
+    pub instant_collapse: bool,        // collapse immediately when cursor leaves border
+    pub auto_collapse_ms: u32,         // 0..12000 (used when instant_collapse is false)
     pub clock_24h: bool,
     pub show_clock: bool,
     pub show_battery: bool,
     pub show_sys_stats: bool,
     pub show_media_in_idle: bool,
-    pub web_browsing_mode: bool,    // auto-ignore short social/feed video sounds (TikTok, Reels, Threads, Shorts)
-    pub show_lyrics: bool,          // show live synced lyrics in collapsed pill (hides EQ & right widgets)
-    pub lyrics_show_icon: bool,     // show album art circle on left of lyric pill (false = pure centered lyrics)
-    pub lyrics_idle_lines: u8,      // 1..=3 lines visible in collapsed lyric pill
-    pub lyrics_dynamic_width: bool,   // true = spring-stretch pill width to each sentence; false = fixed per-song width
-    pub lyrics_align: String,         // "left" | "center" | "right"
-    pub lyrics_transition: String,    // "fade" | "slide" | "wipe" | "karaoke" | "none" (1-line compact mode)
+    pub web_browsing_mode: bool, // auto-ignore short social/feed video sounds (TikTok, Reels, Threads, Shorts)
+    pub show_lyrics: bool, // show live synced lyrics in collapsed pill (hides EQ & right widgets)
+    pub lyrics_show_icon: bool, // show album art circle on left of lyric pill (false = pure centered lyrics)
+    pub lyrics_idle_lines: u8,  // 1..=3 lines visible in collapsed lyric pill
+    pub lyrics_dynamic_width: bool, // true = spring-stretch pill width to each sentence; false = fixed per-song width
+    pub lyrics_align: String,       // "left" | "center" | "right"
+    pub lyrics_transition: String, // "fade" | "slide" | "wipe" | "karaoke" | "none" (1-line compact mode)
     pub lyrics_transition_speed: f32, // 0.3..2.5 (1.0 = normal ~320ms, <1 slower, >1 snappier)
-    pub lyrics_offset_secs: f32,      // -60.0..60.0s wired/default sync offset (+delays lyrics, -advances)
-    pub lyrics_bt_offset_secs: f32,   // -60.0..60.0s automatic Bluetooth output sync offset
-    pub auto_bt_lyrics_offset: bool,  // switch offset automatically when default output is Bluetooth
+    pub lyrics_offset_secs: f32, // -60.0..60.0s wired/default sync offset (+delays lyrics, -advances)
+    pub lyrics_bt_offset_secs: f32, // -60.0..60.0s automatic Bluetooth output sync offset
+    pub auto_bt_lyrics_offset: bool, // switch offset automatically when default output is Bluetooth
     pub song_lyrics_offsets: BTreeMap<String, f32>, // per-track saved fine-tune offset ("yt:<videoId>" or "title|artist")
     pub visualizer_style: String, // "bars" (WASAPI FFT) | "pulse" (beat orb) | "classic" (lightweight sine)
     pub progress_style: String,   // "wavy" | "slim"
@@ -60,9 +63,10 @@ pub struct AppConfig {
     pub pinned_files: Vec<String>, // persisted File Drop Shelf references (never copied/moved)
     pub pinned_clips: Vec<String>, // persisted pinned clipboard snippets
     pub notes_path: String,        // optional custom path for Quick Capture markdown notes
-    pub show_clipboard_preview: bool, // auto-preview HEX colors, math expressions, and EN->VI phrases on copy
-    pub show_live_activities: bool,   // show active downloads and quick countdown timers in collapsed pill
-    pub dnd_mode: bool,               // silence notification popups
+    pub show_clipboard_preview: bool,
+    pub online_clip_translation: bool,
+    pub show_live_activities: bool, // show active downloads and quick countdown timers in collapsed pill
+    pub dnd_mode: bool,             // silence notification popups
     pub show_volume_hud: bool,
     pub ambient_glow: bool,
     pub enable_island: bool,
@@ -90,6 +94,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            load_failed: false,
             glass_preset: "github-dark-dimmed".to_string(),
             glass_opacity: 0.78,
             specular_intensity: 0.35,
@@ -144,6 +149,7 @@ impl Default for AppConfig {
             pinned_clips: Vec::new(),
             notes_path: String::new(),
             show_clipboard_preview: true,
+            online_clip_translation: false,
             show_live_activities: true,
             dnd_mode: false,
             show_volume_hud: true,
@@ -183,43 +189,131 @@ fn build_config_file_path() -> PathBuf {
     base.join("DynamicRust").join("config.json")
 }
 
-pub fn load_config() -> AppConfig {
-    let path = config_file_path();
-    // Guard against oversized/corrupted config files (max 256 KB)
-    if let Ok(meta) = fs::metadata(path) {
-        if meta.len() <= 262_144 {
-            if let Ok(content) = fs::read_to_string(path) {
-                if let Ok(mut parsed) = serde_json::from_str::<AppConfig>(&content) {
-                    parsed.retain_document_history();
-                    return parsed;
-                }
-            }
-        }
+const MAX_CONFIG_BYTES: u64 = 262_144;
+
+fn read_config(path: &Path) -> Result<Option<AppConfig>, String> {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(meta) if meta.len() > MAX_CONFIG_BYTES => return Err("Config too large".into()),
+        Ok(_) => {}
     }
-    let default = AppConfig::default();
-    let _ = save_config(&default);
-    default
+    let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut parsed: AppConfig = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    parsed.retain_document_history();
+    Ok(Some(parsed))
+}
+
+pub fn load_config() -> AppConfig {
+    load_from(config_file_path())
+}
+
+fn load_from(path: &Path) -> AppConfig {
+    match read_config(path) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+            let cfg = AppConfig::default();
+            let _ = save_to(path, &cfg);
+            cfg
+        }
+        Err(_) => AppConfig {
+            load_failed: true,
+            ..AppConfig::default()
+        },
+    }
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
-    let path = config_file_path();
+    save_to(config_file_path(), cfg)
+}
+
+fn save_to(path: &Path, cfg: &AppConfig) -> Result<(), String> {
+    if cfg.load_failed {
+        return Err("Reload config before saving".into());
+    }
+    // A reset or import may supply a fresh config while the original is unreadable.
+    read_config(path)?;
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    if json.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Config too large".into());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&tmp, path).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            e.to_string()
-        })?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    #[test]
+    fn translation_requires_explicit_opt_in_even_after_upgrade() {
+        assert!(!AppConfig::default().can_translate_clip());
+        let mut cfg: AppConfig = serde_json::from_str(r#"{"showClipboardPreview":true}"#).unwrap();
+        assert!(cfg.show_clipboard_preview);
+        assert!(!cfg.can_translate_clip());
+        cfg.online_clip_translation = true;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert!(serde_json::from_str::<AppConfig>(&saved)
+            .unwrap()
+            .can_translate_clip());
+        cfg.show_clipboard_preview = false;
+        assert!(!cfg.can_translate_clip());
     }
-    Ok(())
+
+    use super::*;
+
+    #[test]
+    fn preserve_bad_config_even_on_autosave_and_recover_after_reload() {
+        let path = std::env::temp_dir().join(format!(
+            "island-config-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let fresh = load_from(&path);
+        assert!(!fresh.load_failed);
+        let good = fs::read(&path).unwrap();
+        for bad in [
+            b"{".to_vec(),
+            vec![0xff],
+            vec![b' '; MAX_CONFIG_BYTES as usize + 1],
+        ] {
+            fs::write(&path, &bad).unwrap();
+            let fallback = load_from(&path);
+            assert!(save_to(&path, &fallback).is_err());
+            assert!(save_to(&path, &fresh).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bad);
+            fs::write(&path, &good).unwrap();
+            assert!(save_to(&path, &fallback).is_err());
+            save_to(&path, &load_from(&path)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            assert!(save_to(&path, &fresh).is_err());
+            assert_eq!(fs::read(&path).unwrap(), good);
+        }
+        fs::remove_file(path).unwrap();
+    }
 }
 
 impl AppConfig {
+    pub fn can_translate_clip(&self) -> bool {
+        self.show_clipboard_preview && self.online_clip_translation
+    }
+
     pub fn retain_document_history(&mut self) {
         self.document_opens
             .retain(|path, _| self.recent_documents.contains(path));

@@ -111,14 +111,36 @@ pub fn read_reply(
     id: u64,
     timeout: std::time::Duration,
 ) -> Result<serde_json::Value, String> {
-    let end = std::time::Instant::now() + timeout;
+    read_reply_while(lines, id, timeout, || true)
+}
+
+/// Poll the generation while waiting for a slow search. The caller must
+/// discard the session on cancellation because its child may still be busy.
+pub fn read_reply_while(
+    lines: &std::sync::mpsc::Receiver<String>,
+    id: u64,
+    timeout: std::time::Duration,
+    current: impl Fn() -> bool,
+) -> Result<serde_json::Value, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::Duration;
+
+    // Give a short request time to finish so rapid edits can reuse the
+    // warm CLI instead of repeatedly spawning it. Discard stale rows upstream.
+    let started = std::time::Instant::now();
+    let end = started + timeout;
     loop {
         let left = end
             .checked_duration_since(std::time::Instant::now())
             .ok_or("Kensaku timeout")?;
-        let line = lines
-            .recv_timeout(left)
-            .map_err(|e| format!("Kensaku · {e}"))?;
+        if started.elapsed() >= Duration::from_millis(100) && !current() {
+            return Err("Search superseded".into());
+        }
+        let line = match lines.recv_timeout(left.min(Duration::from_millis(40))) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(e) => return Err(format!("Kensaku · {e}")),
+        };
         let mut msg: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         if msg.get("id").is_none() && msg["method"].is_string() {
             continue;
@@ -170,6 +192,23 @@ mod tests {
             .collect();
         assert_eq!(got, text);
         assert_eq!(folded(&got), folded("Đề 📄: cơ sở"));
+    }
+
+    #[test]
+    fn superseded_search_stops_waiting_on_a_silent_server() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let active = std::cell::Cell::new(true);
+        let result = read_reply_while(&rx, 1, std::time::Duration::from_secs(2), || {
+            active.replace(false)
+        });
+        assert_eq!(result.unwrap_err(), "Search superseded");
+    }
+
+    #[test]
+    fn current_search_still_obeys_its_deadline() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let result = read_reply(&rx, 1, std::time::Duration::from_millis(55));
+        assert_eq!(result.unwrap_err(), "Kensaku timeout");
     }
 
     #[test]

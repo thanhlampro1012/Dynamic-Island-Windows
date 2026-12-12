@@ -1598,6 +1598,10 @@ fn document_worker(ctx: &AppContext) -> crate::documents::Worker {
         },
     )
 }
+fn document_idle_ms(memory_mode: &str) -> u32 {
+    if memory_mode == "ultra-low" { 20_000 } else { 60_000 }
+}
+
 fn prewarm_documents(ctx: &mut AppContext) {
     if ctx.document_session.is_some() {
         return;
@@ -1608,7 +1612,7 @@ fn prewarm_documents(ctx: &mut AppContext) {
         ctx.warm_documents = Some((worker, 0));
     }
     unsafe {
-        SetTimer(ctx.hwnd, TIMER_DOCUMENT_IDLE, 60_000, None);
+        SetTimer(ctx.hwnd, TIMER_DOCUMENT_IDLE, document_idle_ms(&ctx.ui.config.memory_mode), None);
     }
 }
 fn open_documents(ctx: &mut AppContext, query: String) {
@@ -1717,7 +1721,7 @@ fn close_documents(ctx: &mut AppContext, restore: bool) {
     session.worker.invalidate(session.generation + 1);
     ctx.warm_documents = Some((session.worker, session.generation + 1));
     unsafe {
-        SetTimer(ctx.hwnd, TIMER_DOCUMENT_IDLE, 60_000, None);
+        SetTimer(ctx.hwnd, TIMER_DOCUMENT_IDLE, document_idle_ms(&ctx.ui.config.memory_mode), None);
     }
     ctx.ui.documents = None;
     ctx.ui.expanded = false;
@@ -2430,7 +2434,7 @@ unsafe extern "system" fn wnd_proc(
                     if is_new && ctx.ui.config.show_clipboard_preview {
                         if let Some(preview) = clipboard::analyze_local_clip(&text) {
                             ctx.ui.on_clipboard_preview(preview);
-                        } else {
+                        } else if ctx.ui.config.can_translate_clip() {
                             clipboard::spawn_translate_preview(
                                 text,
                                 ctx.hwnd.0 as isize,
@@ -3180,6 +3184,7 @@ pub fn run() {
     let mut device_lost_retry_at: Option<Instant> = None;
     let frame_timer = HighResTimer::new();
     let mut last_frame = Instant::now();
+    let mut next_frame = None::<Instant>;
     let mut msg = MSG::default();
 
     'main_loop: loop {
@@ -3268,6 +3273,16 @@ pub fn run() {
                     .map(|us| us <= 1_500)
                     .unwrap_or(false);
 
+                // Raw input and unrelated messages can wake the thread between
+                // frames. Keep the original frame deadline unless pixels changed.
+                if animating && !ctx.ui.dirty && !deadline_due {
+                    if let Some(remaining) = next_frame.and_then(|at| at.checked_duration_since(Instant::now())) {
+                        let frame_us = (remaining.as_micros() as u64).max(1);
+                        wait_us = Some(ctx.ui.next_deadline_us().map_or(frame_us, |d| d.min(frame_us)));
+                        return;
+                    }
+                }
+                next_frame = None;
                 if animating || ctx.ui.dirty || deadline_due {
                     let now = Instant::now();
                     // When waking from static kernel sleep (`!animating`), start frame 0 with a crisp
@@ -3334,6 +3349,7 @@ pub fn run() {
                             ctx.ui.config.target_fps,
                         );
                         let frame_budget_us = ctx.ui.desired_frame_us(target_hz);
+                        next_frame = Some(now + std::time::Duration::from_micros(frame_budget_us));
                         let spent_us = now.elapsed().as_micros() as u64;
                         let frame_sleep = frame_budget_us.saturating_sub(spent_us).max(1000);
                         wait_us = Some(match ctx.ui.next_deadline_us() {
@@ -3438,6 +3454,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_session_idle_timeout_respects_memory_mode() {
+        assert_eq!(document_idle_ms("ultra-low"), 20_000);
+        for mode in ["balanced", "performance", "unknown"] {
+            assert_eq!(document_idle_ms(mode), 60_000);
+        }
+    }
 
     #[test]
     fn panel_and_hit_testing_follow_mixed_monitor_dpi() {

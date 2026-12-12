@@ -19,6 +19,9 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Run unit tests
+        run: cargo test --locked
+
       - name: Build native Windows executable
         shell: pwsh
         run: |
@@ -31,7 +34,7 @@ jobs:
             "-C", "link-arg=/PDBALTPATH:dynamic-rust.pdb"
           )
           $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join $sep)
-          cargo build --release
+          cargo build --locked --release
 
       - name: Rename portable binary
         shell: pwsh
