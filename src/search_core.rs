@@ -30,20 +30,25 @@ fn plain(c: char) -> char {
 
 /// Byte range in the original UTF-8 snippet, including combining marks.
 pub fn highlight(text: &str, query: &str) -> Option<(usize, usize)> {
-    let chars = mapped(text);
-    let haystack: Vec<_> = chars.iter().map(|(_, c)| *c).collect();
+    if text.is_empty() || query.trim().is_empty() {
+        return None;
+    }
+    let haystack = folded(text);
     std::iter::once(query)
-        .chain(query.split_whitespace())
+        .chain(query.split_whitespace().filter(|word| *word != query))
         .find_map(|q| {
-            let needle: Vec<_> = mapped(q).into_iter().map(|(_, c)| c).collect();
+            let needle = folded(q);
             if needle.is_empty() {
                 return None;
             }
-            let i = haystack.windows(needle.len()).position(|s| s == needle)?;
-            Some((
-                chars[i].0,
-                chars.get(i + needle.len()).map_or(text.len(), |c| c.0),
-            ))
+            let start = haystack.find(&needle)?;
+            // Recover original byte boundaries only for successful matches.
+            let mut offsets = mapped(text).map(|(at, _)| at);
+            let from = offsets.nth(haystack[..start].chars().count())?;
+            let to = offsets
+                .nth(needle.chars().count() - 1)
+                .unwrap_or(text.len());
+            Some((from, to))
         })
 }
 
@@ -72,26 +77,35 @@ pub fn accent_pattern(query: &str) -> Option<String> {
     (regex.len() <= 512).then_some(regex)
 }
 
-fn mapped(text: &str) -> Vec<(usize, char)> {
-    let mut out = Vec::new();
-    for (at, c) in text.char_indices() {
+fn mapped(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut space = false;
+    text.char_indices().filter_map(move |(at, c)| {
         if ('\u{300}'..='\u{36f}').contains(&c) {
-            continue;
+            return None;
         }
-        if c.is_whitespace() {
-            if out.last().is_some_and(|&(_, c)| c == ' ') {
-                continue;
-            }
-            out.push((at, ' '));
+        let previous_space = space;
+        space = c.is_whitespace();
+        if space {
+            (!previous_space).then_some((at, ' '))
         } else {
-            out.push((at, plain(c)));
+            Some((
+                at,
+                if c.is_ascii() {
+                    c.to_ascii_lowercase()
+                } else {
+                    plain(c)
+                },
+            ))
         }
-    }
-    out
+    })
 }
+
 pub fn folded(s: &str) -> String {
-    mapped(s).into_iter().map(|(_, c)| c).collect()
+    let mut result = String::with_capacity(s.len());
+    result.extend(mapped(s).map(|(_, c)| c));
+    result
 }
+
 pub fn read_reply(
     lines: &std::sync::mpsc::Receiver<String>,
     id: u64,
@@ -105,19 +119,22 @@ pub fn read_reply(
         let line = lines
             .recv_timeout(left)
             .map_err(|e| format!("Kensaku · {e}"))?;
-        let msg: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let mut msg: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         if msg.get("id").is_none() && msg["method"].is_string() {
             continue;
         }
         match msg["id"].as_u64() {
             Some(old) if old < id => continue,
             Some(n) if n == id => {
-                return msg.get("result").cloned().ok_or_else(|| {
-                    msg["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Invalid Kensaku response")
-                        .into()
-                })
+                return msg
+                    .get_mut("result")
+                    .map(serde_json::Value::take)
+                    .ok_or_else(|| {
+                        msg["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Invalid Kensaku response")
+                            .into()
+                    })
             }
             _ => return Err("Invalid Kensaku response ID".into()),
         }
@@ -127,6 +144,22 @@ pub fn read_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn highlight_maps_folded_matches_to_original_bytes() {
+        let text = "📄  Đề   co\u{31b} so\u{31b}\u{309}!";
+        for (q, expected) in [
+            ("de co so", "Đề   co\u{31b} so\u{31b}\u{309}"),
+            ("missing cơ", "co\u{31b}"),
+            ("sở!", "so\u{31b}\u{309}!"),
+            ("📄", "📄"),
+        ] {
+            let (from, to) = highlight(text, q).unwrap();
+            assert_eq!(&text[from..to], expected);
+        }
+        assert_eq!(highlight(text, "  "), None);
+        assert_eq!(highlight(text, "\u{301}"), None);
+    }
+
     #[test]
     fn utf16_keyboard_and_composed_vietnamese() {
         let mut high = None;

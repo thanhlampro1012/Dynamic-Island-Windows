@@ -121,3 +121,13 @@ python .\tools\benchmark_documents.py --island ".\target\release\dynamic-rust.ex
 ```
 
 `--index` trỏ tới thư mục dữ liệu Kensaku chứa `metadata.db` và thư mục con `index`. Benchmark dùng cấu hình Island tạm và giữ nguyên cấu hình đang dùng. Báo cáo gồm lần mở với worker mới, median và P95 của 20 lượt mở nóng, rồi một lần mở sau khi worker hết hạn. Trong các cặp số, giá trị đầu là thời gian từ IPC đến khi vẽ ô nhập, giá trị sau là thời gian từ lúc nhận truy vấn tìm kiếm đến lô kết quả đầu. CPU tính theo một lõi logic, RAM là working set của riêng Island.
+
+## Kiểm thử hồi quy tài liệu trên Windows
+
+Dùng chỉ mục Kensaku riêng đã lập cho một PDF mẫu chứa cụm “cơ sở dữ liệu”. Chạy từ thư mục repo với Rust và các dependency đã có trong Cargo cache.
+
+```powershell
+powershell -NoProfile -File .\scripts\test-documents.ps1 -Cli C:\test\kensaku-cli.exe -Index C:\test\index-data -SamplePdf C:\test\docs\Bai_giang.pdf
+```
+
+Script đo 20 lượt đổi truy vấn và bộ lọc liên tiếp, thử tiếng Việt có và không dấu, dựng trang PDF đầu tiên, rồi kiểm tra hủy và thả qua OLE vào thư mục tạm. Test dùng trực tiếp Windows Shell, không di chuột và không gửi tệp ra ngoài. Thời gian worker không bao gồm debounce hay vẽ giao diện.

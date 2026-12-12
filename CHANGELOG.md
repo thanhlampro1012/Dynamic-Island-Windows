@@ -4,6 +4,8 @@ All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
 ## v1.11.0 (2026-12-12)
 
+- Tìm ngay khi nhận truy vấn từ PieWheel hoặc đổi bộ lọc. Giảm cấp phát khi tìm tiếng Việt và đọc phản hồi Kensaku.
+- Sửa lỗi kéo tệp có đường dẫn dùng dấu `/` vào Windows Shell.
 - Thêm Xem nhanh cho PDF và ảnh, hiển thị bản trùng, hướng dẫn tìm kiếm và chế độ danh sách gọn trong F10.
 - Cải thiện độ tương phản, chuyển tab và xử lý phím Esc khi xem tài liệu.
 - Kiểm tra phiên bản Island, PieWheel và Kensaku từ menu khay khi người dùng yêu cầu.

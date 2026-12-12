@@ -762,6 +762,8 @@ impl IDropSource_Impl for ShelfDropSource_Impl {
 }
 
 fn file_drag_object(path: &str) -> windows::core::Result<IDataObject> {
+    // Shell parsing names require Windows separators, even for valid Rust paths.
+    let path = path.replace('/', "\\");
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
@@ -970,6 +972,77 @@ mod document_drag_tests {
     use super::*;
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, CF_HDROP};
+
+    #[test]
+    #[ignore = "requires a local sample PDF and Windows Shell"]
+    fn local_pdf_cancel_then_copy() {
+        use windows::Win32::Foundation::POINTL;
+        use windows::Win32::System::Ole::IDropTarget;
+        use windows::Win32::UI::Shell::BHID_SFUIObject;
+
+        let source =
+            std::path::PathBuf::from(std::env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
+        assert!(source.is_absolute() && source.is_file());
+        assert!(source
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")));
+        let folder = std::env::temp_dir().join(format!(
+            "island-ole-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&folder).unwrap();
+        let dest = folder.join(source.file_name().unwrap());
+        let wide = windows::core::HSTRING::from(folder.as_os_str());
+        unsafe {
+            OleInitialize(None).unwrap();
+            {
+                let object =
+                    file_drag_object(&source.to_str().unwrap().replace('\\', "/")).unwrap();
+                let item: IShellItem = SHCreateItemFromParsingName(&wide, None).unwrap();
+                let target: IDropTarget = item.BindToHandler(None, &BHID_SFUIObject).unwrap();
+                let drag: IDropSource = ShelfDropSource.into();
+                let point = POINTL::default();
+                let mut effect = DROPEFFECT_COPY;
+                target
+                    .DragEnter(&object, MK_LBUTTON, point, &mut effect)
+                    .unwrap();
+                assert_eq!(drag.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
+                target.DragLeave().unwrap();
+                assert!(!dest.exists());
+
+                effect = DROPEFFECT_COPY;
+                target
+                    .DragEnter(&object, MK_LBUTTON, point, &mut effect)
+                    .unwrap();
+                assert_eq!(
+                    drag.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)),
+                    DRAGDROP_S_DROP
+                );
+                assert_eq!(effect, DROPEFFECT_COPY);
+                target
+                    .Drop(&object, MODIFIERKEYS_FLAGS(0), point, &mut effect)
+                    .unwrap();
+            }
+            OleUninitialize();
+        }
+        for _ in 0..100 {
+            if std::fs::metadata(&dest)
+                .is_ok_and(|m| m.len() == std::fs::metadata(&source).unwrap().len())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let original = std::fs::read(&source).unwrap();
+        assert!(!original.is_empty() && std::fs::read(&dest).unwrap() == original);
+        // Only clean up the copy this test created. Never remove the source.
+        std::fs::remove_file(dest).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
 
     #[test]
     fn file_drag_offers_a_shell_file_drop() {

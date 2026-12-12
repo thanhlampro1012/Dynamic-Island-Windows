@@ -113,6 +113,44 @@ mod tests {
 
     #[test]
     #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
+    fn rapid_filter_changes_return_the_latest_pdf() {
+        let pdf = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
+        let worker = Worker::start(None, Duration::from_secs(8), || {});
+        let mut samples = Vec::new();
+        for round in 0..20 {
+            let id = round * 4;
+            worker.request(id, Task::Find("co".into(), "ext:docx".into()));
+            worker.request(id + 1, Task::Find("co so".into(), "type:image".into()));
+            worker.invalidate(id + 2);
+            let started = std::time::Instant::now();
+            worker.request(id + 3, Task::Find("cơ sở dữ liệu".into(), "ext:pdf".into()));
+            loop {
+                let left = Duration::from_secs(12).saturating_sub(started.elapsed());
+                let (generation, response) = worker.replies.recv_timeout(left).unwrap();
+                if generation != id + 3 {
+                    continue;
+                }
+                let Output::Hits(rows) = response.unwrap() else {
+                    panic!("expected hits")
+                };
+                assert!(rows.iter().any(|hit| hit.path == pdf));
+                assert!(rows.iter().all(|hit| hit
+                    .path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))));
+                samples.push(started.elapsed());
+                break;
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "20 bursts, worker first PDF p50 {:?}, p95 {:?}",
+            samples[9], samples[18]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local Kensaku index with the sample PDF"]
     fn indexed_pdf_via_stdio() {
         let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
         assert!(matches!(
@@ -193,7 +231,7 @@ pub struct Panel {
 
 fn rank_by_name(hits: &mut [Hit], query: &str) {
     let query = folded(query.trim());
-    hits.sort_by_key(|h| {
+    hits.sort_by_cached_key(|h| {
         let name = folded(&h.path.file_name().unwrap_or_default().to_string_lossy());
         let stem = folded(&h.path.file_stem().unwrap_or_default().to_string_lossy());
         if name == query || stem == query {
@@ -336,6 +374,9 @@ impl Worker {
                     request = newer;
                 }
                 let (id, task) = request;
+                if wanted.load(Ordering::Acquire) != id {
+                    continue;
+                }
                 let result = (|| {
                     if client.is_none() {
                         let path = cli_path(configured.as_deref())
@@ -378,6 +419,9 @@ impl Worker {
                 })();
                 if result.is_err() {
                     client = None;
+                }
+                if wanted.load(Ordering::Acquire) != id {
+                    continue;
                 }
                 if send.send((id, result)).is_err() {
                     break;
@@ -617,9 +661,16 @@ impl Client {
         let mut args =
             json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{18}});
         while current() {
-            let data = self.call("search", args.clone())?;
-            let rows: Vec<Hit> =
-                serde_json::from_value(data["results"].clone()).map_err(|e| e.to_string())?;
+            let mut data = self.call("search", args.clone())?;
+            if !current() {
+                return Ok(Vec::new());
+            }
+            let rows: Vec<Hit> = serde_json::from_value(
+                data.get_mut("results")
+                    .ok_or("Missing search results")?
+                    .take(),
+            )
+            .map_err(|e| e.to_string())?;
             for h in rows {
                 if h.path.is_absolute()
                     && (!scope.is_empty()
@@ -716,7 +767,8 @@ impl Client {
         if hits.len() == 6 || !current() {
             return Ok(hits);
         }
-        if let Some(pattern) = accent_pattern(&folded(query)) {
+        let normalized = folded(query);
+        if let Some(pattern) = accent_pattern(&normalized) {
             // Bound this secondary lookup for interactive typing. Verify the entire
             // accent-folded phrase before inserting any candidate from the token search.
             for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6, &current)? {
@@ -728,7 +780,7 @@ impl Client {
                 }
                 let text = self.excerpt(&hit.path, query, 1024).unwrap_or_default();
                 if let Some((start, _)) =
-                    highlight(&text, query).filter(|(a, b)| folded(&text[*a..*b]) == folded(query))
+                    highlight(&text, query).filter(|(a, b)| folded(&text[*a..*b]) == normalized)
                 {
                     let from = text[..start]
                         .char_indices()

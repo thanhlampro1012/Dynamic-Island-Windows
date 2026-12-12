@@ -1737,6 +1737,17 @@ fn close_documents(ctx: &mut AppContext, restore: bool) {
     sync_timers(ctx);
 }
 
+fn request_document_hits(session: &DocumentSession, panel: &crate::documents::Panel) {
+    let scope = crate::documents::FILTERS
+        .iter()
+        .find(|(filter, _)| *filter == panel.filter)
+        .map_or("", |(_, scope)| *scope);
+    session.worker.request(
+        session.generation,
+        crate::documents::Task::Find(panel.query.clone(), scope.into()),
+    );
+}
+
 fn sync_documents(ctx: &mut AppContext) {
     use crate::documents::{Output, Task};
     let (Some(s), Some(p)) = (&mut ctx.document_session, &mut ctx.ui.documents) else {
@@ -1749,7 +1760,12 @@ fn sync_documents(ctx: &mut AppContext) {
         }
     }
     let query = ctx.ui.edit_buffer.trim();
-    if query != p.query || p.filter != ctx.ui.config.document_filter {
+    // A new panel starts with an empty filter. Prefilled IPC queries and
+    // explicit filter changes are complete inputs, unlike keyboard edits.
+    let filter_changed = p.filter != ctx.ui.config.document_filter;
+    if query != p.query || filter_changed {
+        s.preview_path = None;
+        p.copies.clear();
         s.generation += 1;
         s.worker.invalidate(s.generation);
         if !p.query.is_empty() && p.query != query {
@@ -1803,9 +1819,12 @@ fn sync_documents(ctx: &mut AppContext) {
         p.pending = !query.is_empty();
         unsafe {
             let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
-            if p.pending {
+            if p.pending && !filter_changed {
                 SetTimer(ctx.hwnd, TIMER_DOCUMENTS, 100, None);
             }
+        }
+        if p.pending && filter_changed {
+            request_document_hits(s, p);
         }
         ctx.ui.dirty = true;
     }
@@ -2155,7 +2174,7 @@ unsafe extern "system" fn wnd_proc(
         WM_OPEN_DOCUMENTS => {
             with_ctx(|ctx| {
                 if let Some((q, filter, truncated, received)) = ctx.pending_query.take() {
-                    if let Some(f) = filter {
+                    if let Some(f) = filter.filter(|f| f != &ctx.ui.config.document_filter) {
                         ctx.ui.config.document_filter = f;
                         let _ = config::save_config(&ctx.ui.config);
                     }
@@ -2517,18 +2536,8 @@ unsafe extern "system" fn wnd_proc(
                 } else if wparam.0 == TIMER_DOCUMENTS {
                     let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENTS);
                     if let (Some(s), Some(p)) = (&ctx.document_session, &ctx.ui.documents) {
-                        if !p.query.is_empty() {
-                            s.worker.request(
-                                s.generation,
-                                crate::documents::Task::Find(
-                                    p.query.clone(),
-                                    crate::documents::FILTERS
-                                        .iter()
-                                        .find(|(f, _)| *f == p.filter)
-                                        .map_or("", |(_, s)| *s)
-                                        .into(),
-                                ),
-                            );
+                        if p.pending && p.stale && !p.query.is_empty() {
+                            request_document_hits(s, p);
                         }
                     }
                 } else if wparam.0 == TIMER_CLOCK_ID {
