@@ -1,3 +1,18 @@
+/// WM_CHAR delivers UTF-16 code units, including pairs for supplementary characters.
+pub fn input_char(pending: &mut Option<u16>, value: u32) -> Option<char> {
+    let high = pending.take();
+    match value {
+        0xd800..=0xdbff => {
+            *pending = Some(value as u16);
+            None
+        }
+        0xdc00..=0xdfff => {
+            char::from_u32(0x10000 + ((high? as u32 - 0xd800) << 10) + value - 0xdc00)
+        }
+        other => char::from_u32(other),
+    }
+}
+
 fn plain(c: char) -> char {
     match c.to_lowercase().next().unwrap_or(c) {
         'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ' | 'ắ' | 'ặ'
@@ -112,6 +127,18 @@ pub fn read_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn utf16_keyboard_and_composed_vietnamese() {
+        let mut high = None;
+        let text = "Đề 📄: co\u{31b} so\u{31b}\u{309}";
+        let got: String = text
+            .encode_utf16()
+            .filter_map(|c| input_char(&mut high, c as u32))
+            .collect();
+        assert_eq!(got, text);
+        assert_eq!(folded(&got), folded("Đề 📄: cơ sở"));
+    }
+
     #[test]
     fn read_reply_skips_notifications_and_stale_ids() {
         let (tx, rx) = std::sync::mpsc::channel();

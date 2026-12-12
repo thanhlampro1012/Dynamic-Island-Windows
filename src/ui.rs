@@ -170,6 +170,8 @@ pub enum WidgetAction {
     ToggleFullscreenHide,
     DocumentHelp(bool),
     DocumentLauncher,
+    DocumentSetup,
+    DocumentIndexGuide,
     ToggleGhostMode,
     ToggleStartWithWindows,
     SetLanguage(&'static str),
@@ -184,6 +186,9 @@ pub enum WidgetAction {
     DocumentFolder(usize),
     DocumentCopy(usize),
     DocumentFilter(usize),
+    DocumentMenu,
+    ForgetDocument(usize),
+    ClearRecentDocuments,
     OpenDocument(usize),
     CloseDocuments,
     OpenNotesFile,
@@ -206,12 +211,19 @@ struct HitItem {
 pub enum UiEffect {
     DocumentHelp(bool),
     DocumentLauncher,
+    DocumentSetup,
     PrewarmDocuments,
     SaveConfig,
     RepositionWindow,
     SetFocusable(bool),
     CloseDocuments(bool),
     OpenDocument(std::path::PathBuf),
+    DocumentMenu,
+    ForgetRecent(std::path::PathBuf),
+    ClearRecent,
+    ResetDocumentFilter,
+    EditDocumentQuery,
+    CopyDocument(std::path::PathBuf),
     RevealDocument(std::path::PathBuf),
     MediaCmd(MediaCommand),
     SetVolume(u32),
@@ -371,6 +383,8 @@ pub struct UiState {
     exp_lyr_intro: WrappedBlock,
 
     // Interaction state
+    pressed_quick_action: Option<(RectF, WidgetAction)>,
+    show_index_guide: bool,
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub active_slider: Option<(SliderId, RectF, f32, f32)>,
@@ -516,6 +530,8 @@ impl UiState {
             exp_lyr_cur: WrappedBlock::default(),
             exp_lyr_next: WrappedBlock::default(),
             exp_lyr_intro: WrappedBlock::default(),
+            pressed_quick_action: None,
+            show_index_guide: false,
             mouse_x: -100.0,
             mouse_y: -100.0,
             active_slider: None,
@@ -794,7 +810,7 @@ impl UiState {
 
     pub fn move_document(&mut self, delta: i32) {
         if let Some(p) = self.documents.as_mut() {
-            if p.hits.is_empty() {
+            if !p.results_current(&self.edit_buffer, &self.config.document_filter) || p.hits.is_empty() {
                 return;
             }
             // First arrow enters the list on its first item.
@@ -807,11 +823,67 @@ impl UiState {
         }
     }
 
+    pub fn document_menu_items(&self) -> Vec<(String, UiEffect)> {
+        let Some(p) = self.documents.as_ref() else {
+            return vec![];
+        };
+        let vi = self.config.language != "en";
+        let tr = |v, e| if vi { v } else { e };
+        let mut items = vec![(
+            format!("{}: {}", tr("Sửa truy vấn", "Edit query"), self.edit_buffer),
+            UiEffect::EditDocumentQuery,
+        )];
+        if p.results_current(&self.edit_buffer, &self.config.document_filter) {
+            for h in &p.hits {
+                let mut label = format!("{} {}", tr("Mở", "Open"), h.path.display());
+                if p.unavailable.contains(&h.path) {
+                    label.push_str(tr(" (không truy cập được)", " (unavailable)"));
+                }
+                items.push((label, UiEffect::OpenDocument(h.path.clone())));
+            }
+            if let Some(h) = p.hits.get(p.selected) {
+                let file = h.path.file_name().unwrap_or_default().to_string_lossy();
+                items.push((
+                    format!("{} · {file}", tr("Mở thư mục", "Reveal file")),
+                    UiEffect::RevealDocument(h.path.clone()),
+                ));
+                items.push((
+                    format!("{} · {file}", tr("Chép đường dẫn", "Copy path")),
+                    UiEffect::CopyDocument(h.path.clone()),
+                ));
+                if p.query.is_empty() {
+                    items.push((
+                        format!("{} · {file}", tr("Bỏ khỏi lịch sử", "Forget recent file")),
+                        UiEffect::ForgetRecent(h.path.clone()),
+                    ));
+                }
+            }
+        }
+        if p.query.is_empty() && !self.config.recent_documents.is_empty() {
+            items.push((
+                (if p.confirm_clear {
+                    tr("Xác nhận xóa lịch sử", "Confirm clearing recent files")
+                } else {
+                    tr("Xóa lịch sử…", "Clear recent files…")
+                })
+                .into(),
+                UiEffect::ClearRecent,
+            ));
+        }
+        if p.filter != "all" {
+            items.push((
+                tr("Tìm trong tất cả loại tệp", "Search all file types").into(),
+                UiEffect::ResetDocumentFilter,
+            ));
+        }
+        items
+    }
+
     fn document_aux(&self, index: usize, folder: bool) -> Vec<UiEffect> {
         let Some(hit) = self
             .documents
             .as_ref()
-            .filter(|p| !p.stale)
+            .filter(|p| p.results_current(&self.edit_buffer, &self.config.document_filter))
             .and_then(|p| p.hits.get(index))
         else {
             return vec![];
@@ -819,15 +891,13 @@ impl UiState {
         if folder {
             vec![UiEffect::RevealDocument(hit.path.clone())]
         } else {
-            vec![UiEffect::CopyClipText(
-                hit.path.to_string_lossy().into_owned(),
-            )]
+            vec![UiEffect::CopyDocument(hit.path.clone())]
         }
     }
     fn open_document(&self, index: usize) -> Vec<UiEffect> {
         self.documents
             .as_ref()
-            .filter(|p| !p.stale && p.query == self.edit_buffer.trim())
+            .filter(|p| p.results_current(&self.edit_buffer, &self.config.document_filter))
             .and_then(|p| p.hits.get(index))
             .map(|hit| vec![UiEffect::OpenDocument(hit.path.clone())])
             .unwrap_or_default()
@@ -864,11 +934,19 @@ impl UiState {
                 crate::perf::document_timing("ipc_to_input_paint", start);
             }
         }
-        let title = match (vi, p.query.is_empty() && !p.hits.is_empty()) {
-            (true, true) => "Tài liệu mở gần đây",
-            (false, true) => "Recently opened documents",
-            (true, false) => "Tìm tài liệu",
-            (false, false) => "Find documents",
+        let title = if p.source_truncated {
+            if vi {
+                "Tìm theo 160 ký tự đầu · có thể sửa"
+            } else {
+                "First 160 characters · edit query"
+            }
+        } else {
+            match (vi, p.query.is_empty() && !p.hits.is_empty()) {
+                (true, true) => "Tài liệu mở gần đây",
+                (false, true) => "Recently opened documents",
+                (true, false) => "Tìm tài liệu",
+                (false, false) => "Find documents",
+            }
         };
         r.draw_text(
             title,
@@ -883,6 +961,37 @@ impl UiState {
             TextAlign::Left,
             crisp,
         );
+        if p.query.is_empty() && !self.config.recent_documents.is_empty() {
+            let b = RectF {
+                x: x + w - 150.0 * s,
+                y,
+                w: 103.0 * s,
+                h: 20.0 * s,
+            };
+            let label = match (vi, p.confirm_clear) {
+                (true, true) => "Xóa tất cả?",
+                (true, false) => "Xóa lịch sử",
+                (false, true) => "Confirm clear?",
+                (false, false) => "Clear recent",
+            };
+            r.draw_text(
+                label,
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                family,
+                10.5 * fs,
+                600,
+                pal.text_primary,
+                TextAlign::Center,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: b,
+                action: WidgetAction::ClearRecentDocuments,
+            });
+        }
         let close = RectF {
             x: x + w - 40.0 * s,
             y,
@@ -932,6 +1041,18 @@ impl UiState {
         } else {
             self.edit_buffer.clone()
         };
+        let mut display_input = input.as_str();
+        if !self.edit_select_all
+            && !p.browsing
+            && !self.edit_buffer.is_empty()
+            && r.measure_text_width(display_input, family, 13.0 * fs, 500) > w - 16.0
+        {
+            let starts: Vec<_> = input.char_indices().map(|(i, _)| i).collect();
+            let index = starts.partition_point(|i| {
+                r.measure_text_width(&input[*i..], family, 13.0 * fs, 500) > w - 16.0
+            });
+            display_input = starts.get(index).map_or("", |i| &input[*i..]);
+        }
         if self.edit_select_all {
             let width = (r.measure_text_width(&input, family, 13.0 * fs, 500) + 8.0)
                 .min(w - 8.0)
@@ -946,7 +1067,7 @@ impl UiState {
             );
         }
         r.draw_text(
-            &input,
+            display_input,
             x + 8.0,
             iy,
             w - 16.0,
@@ -988,6 +1109,13 @@ impl UiState {
                     pal.control_bg
                 },
             );
+            let marked;
+            let label = if p.filter == crate::documents::FILTERS[i].0 {
+                marked = format!("✓ {label}");
+                marked.as_str()
+            } else {
+                label
+            };
             r.draw_text(
                 label,
                 chip.x,
@@ -1006,14 +1134,14 @@ impl UiState {
                 action: WidgetAction::DocumentFilter(i),
             });
         }
+        let visible = if s > 1.12 || self.config.font_scale > 1.15 {
+            3
+        } else {
+            4
+        };
+        let first = p.selected.saturating_sub(visible - 1);
         let mut base_y = fy + 22.0 * s;
-        for (i, hit) in p
-            .hits
-            .iter()
-            .enumerate()
-            .skip(p.selected.saturating_sub(3))
-            .take(4)
-        {
+        for (i, hit) in p.hits.iter().enumerate().skip(first).take(visible) {
             let age = p.arrived.map_or(1.0, |t| t.elapsed().as_secs_f32());
             let alpha = if p.reduced {
                 1.0
@@ -1029,7 +1157,7 @@ impl UiState {
                 x,
                 y: ry,
                 w,
-                h: 48.0 * s,
+                h: 59.0 * s,
             };
             if i == p.selected || row.contains(self.mouse_x, self.mouse_y) {
                 r.fill_rounded_rect(
@@ -1051,12 +1179,7 @@ impl UiState {
                 );
             }
             let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
-            let parent = hit
-                .path
-                .parent()
-                .and_then(|p| p.file_name())
-                .unwrap_or_default()
-                .to_string_lossy();
+            let parent = p.folder_label(i);
             let days = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1077,9 +1200,9 @@ impl UiState {
                 .to_string_lossy()
                 .to_ascii_uppercase();
             let badge = match ext.as_str() {
-                "PDF" => Rgba::u8(221, 90, 90, 0.9),
-                "XLSX" | "XLS" => Rgba::u8(62, 160, 104, 0.9),
-                "PPTX" | "PPT" => Rgba::u8(220, 134, 70, 0.9),
+                "PDF" => Rgba::u8(255, 155, 150, 1.0),
+                "XLSX" | "XLS" => Rgba::u8(128, 216, 160, 1.0),
+                "PPTX" | "PPT" => Rgba::u8(255, 185, 120, 1.0),
                 _ => accent,
             };
             r.draw_text(
@@ -1098,13 +1221,26 @@ impl UiState {
             let tx = x + 40.0 * s;
             let tw = w - 48.0 * s;
             let (a, b) = crate::documents::highlight(&name, &p.query).unwrap_or((0, 0));
-            let details = format!("   ·   {parent}   {age}");
+            let details = if p.unavailable.contains(&hit.path) {
+                if vi {
+                    format!("Không truy cập được · {parent}")
+                } else {
+                    format!("Unavailable · {parent}")
+                }
+            } else if p.copied.as_ref() == Some(&hit.path) {
+                if vi {
+                    "Đã chép đường dẫn".into()
+                } else {
+                    "Path copied".into()
+                }
+            } else {
+                format!("{parent}   {age}")
+            };
             let mut left = tx;
             for (part, color, weight) in [
                 (&name[..a], pal.text_primary, 600),
                 (&name[a..b], accent, 700),
                 (&name[b..], pal.text_primary, 600),
-                (details.as_str(), pal.text_secondary, 400),
             ] {
                 if left >= tx + tw {
                     break;
@@ -1124,6 +1260,26 @@ impl UiState {
                 );
                 left += r.measure_text_width(part, family, 13.0 * fs, weight);
             }
+            let hovering = row.contains(self.mouse_x, self.mouse_y) && !p.stale;
+            let actions = if p.query.is_empty() { 4 } else { 3 };
+            let meta_width = if hovering {
+                (tw - actions as f32 * 47.0 * s).max(0.0)
+            } else {
+                tw
+            };
+            r.draw_text(
+                &details,
+                tx,
+                ry + 20.0 * s,
+                meta_width,
+                18.0 * s,
+                family,
+                10.5 * fs,
+                500,
+                pal.text_primary.with_alpha(alpha),
+                TextAlign::Left,
+                crisp,
+            );
             let line = hit
                 .snippet
                 .as_deref()
@@ -1147,7 +1303,7 @@ impl UiState {
                 r.draw_text(
                     text,
                     left,
-                    ry + 22.0 * s,
+                    ry + 38.0 * s,
                     tx + tw - left,
                     21.0 * s,
                     family,
@@ -1177,13 +1333,18 @@ impl UiState {
                         if vi { "Chép" } else { "Copy" },
                         WidgetAction::DocumentCopy(i),
                     ),
+                    (
+                        if vi { "Bỏ" } else { "Forget" },
+                        WidgetAction::ForgetDocument(i),
+                    ),
                 ]
                 .into_iter()
+                .take(actions)
                 .enumerate()
                 {
                     let b = RectF {
-                        x: x + w - (3 - n) as f32 * 47.0 * s,
-                        y: ry,
+                        x: x + w - (actions - n) as f32 * 47.0 * s,
+                        y: ry + 18.0 * s,
                         w: 46.0 * s,
                         h: 22.0 * s,
                     };
@@ -1211,7 +1372,7 @@ impl UiState {
                     self.widgets.push(HitItem { rect: b, action });
                 }
             }
-            base_y += 50.0 * s;
+            base_y += 61.0 * s;
         }
         let mut ry = base_y;
         let status = if !p.error.is_empty() {
@@ -1252,6 +1413,35 @@ impl UiState {
                 ry += 16.0 * s;
             }
         }
+        if p.hits.is_empty() && !p.pending && p.error.is_empty() && p.filter != "all" {
+            let b = RectF {
+                x,
+                y: ry,
+                w,
+                h: 22.0 * s,
+            };
+            r.draw_text(
+                if vi {
+                    "Tìm trong tất cả loại tệp"
+                } else {
+                    "Search all file types"
+                },
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                family,
+                11.5 * fs,
+                650,
+                pal.text_primary,
+                TextAlign::Left,
+                crisp,
+            );
+            self.widgets.push(HitItem {
+                rect: b,
+                action: WidgetAction::DocumentFilter(0),
+            });
+        }
         if let Some(install) = p.help {
             let label = match (install, vi) {
                 (true, true) => "Cách cài",
@@ -1284,6 +1474,29 @@ impl UiState {
                 action: WidgetAction::DocumentHelp(install),
             });
         }
+        let menu = RectF {
+            x: x + w - 58.0 * s,
+            y: rect.y + rect.h - 25.0 * s,
+            w: 58.0 * s,
+            h: 20.0 * s,
+        };
+        r.draw_text(
+            "Menu F10",
+            menu.x,
+            menu.y,
+            menu.w,
+            menu.h,
+            family,
+            10.5 * fs,
+            600,
+            pal.text_primary,
+            TextAlign::Center,
+            crisp,
+        );
+        self.widgets.push(HitItem {
+            rect: menu,
+            action: WidgetAction::DocumentMenu,
+        });
         if !p.hits.is_empty() {
             let hint = if vi {
                 "↑↓ Chọn    Enter Mở    Space Xem khi đã chọn"
@@ -1291,10 +1504,15 @@ impl UiState {
                 "↑↓ Select    Enter Open    Space Preview selection"
             };
             r.draw_text(
-                hint,
+                &format!(
+                    "{}–{} / {}    ·    {hint}",
+                    first + 1,
+                    (first + visible).min(p.hits.len()),
+                    p.hits.len()
+                ),
                 x,
                 rect.y + rect.h - 25.0 * s,
-                w,
+                w - menu.w,
                 18.0 * s,
                 family,
                 10.5 * fs,
@@ -1655,16 +1873,33 @@ impl UiState {
                 return (
                     w,
                     (if panel.preview.is_some() || !panel.error.is_empty() {
-                        158.0 + 50.0 * panel.hits.len().min(4) as f32
+                        158.0
+                            + 61.0
+                                * panel.hits.len().min(
+                                    if scale > 1.12 || self.config.font_scale > 1.15 {
+                                        3
+                                    } else {
+                                        4
+                                    },
+                                ) as f32
                     } else {
-                        116.0 + 50.0 * panel.hits.len().clamp(1, 4) as f32
+                        116.0
+                            + 61.0
+                                * panel.hits.len().clamp(
+                                    1,
+                                    if scale > 1.12 || self.config.font_scale > 1.15 {
+                                        3
+                                    } else {
+                                        4
+                                    },
+                                ) as f32
                     }) * scale,
                     23.0 * scale,
                 );
             }
             let h = match self.expanded_panel {
                 ExpandedPanel::Focus | ExpandedPanel::Perf => 186.0 * scale,
-                ExpandedPanel::Quick => 204.0 * scale,
+                ExpandedPanel::Quick => 249.0 * scale,
                 ExpandedPanel::Clipboard => {
                     let count = self.clipboard_history.all_items().len();
                     if count == 0 {
@@ -2445,6 +2680,9 @@ impl UiState {
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> Vec<UiEffect> {
         if let Some(p) = self.documents.as_mut() {
+            if !p.results_current(&self.edit_buffer, &self.config.document_filter) {
+                p.pressed = None;
+            }
             if p.pressed
                 .as_ref()
                 .is_some_and(|(_, sx, sy)| (x - sx).hypot(y - sy) > 6.0)
@@ -2495,6 +2733,7 @@ impl UiState {
 
     /// Returns `(effects, can_start_drag)`.
     pub fn on_mouse_down(&mut self, x: f32, y: f32) -> (Vec<UiEffect>, bool) {
+        self.pressed_quick_action = None;
         self.mouse_x = x;
         self.mouse_y = y;
         let mut effects = Vec::new();
@@ -2509,6 +2748,26 @@ impl UiState {
 
         if let Some(p) = self.documents.as_mut() {
             match clicked_widget.map(|(_, a)| a) {
+                Some(WidgetAction::DocumentMenu) => effects.push(UiEffect::DocumentMenu),
+                Some(WidgetAction::ClearRecentDocuments) if p.query.is_empty() => {
+                    if p.confirm_clear {
+                        self.config.recent_documents.clear();
+                        p.filter.clear();
+                        effects.push(UiEffect::SaveConfig);
+                    }
+                    p.confirm_clear = !p.confirm_clear;
+                    self.dirty = true;
+                }
+                Some(WidgetAction::ForgetDocument(i)) if p.query.is_empty() => {
+                    if let Some(hit) = p.hits.get(i) {
+                        self.config
+                            .recent_documents
+                            .retain(|path| path != &hit.path);
+                        p.filter.clear();
+                        effects.push(UiEffect::SaveConfig);
+                        self.dirty = true;
+                    }
+                }
                 Some(WidgetAction::DocumentHelp(install)) => {
                     effects.push(UiEffect::DocumentHelp(install))
                 }
@@ -2518,7 +2777,7 @@ impl UiState {
                     self.dirty = true;
                 }
                 Some(WidgetAction::OpenDocument(i)) => {
-                    if !p.stale {
+                    if p.results_current(&self.edit_buffer, &self.config.document_filter) {
                         if let Some(h) = p.hits.get(i) {
                             p.selected = i;
                             p.browsing = true;
@@ -2543,6 +2802,13 @@ impl UiState {
             }
             return (effects, false);
         }
+        if let Some((rect, action)) = &clicked_widget {
+            if matches!(action, WidgetAction::DocumentIndexGuide | WidgetAction::DocumentSetup |
+                WidgetAction::DocumentHelp(false) | WidgetAction::DocumentLauncher) {
+                self.pressed_quick_action = Some((*rect, action.clone()));
+                return (effects, false);
+            }
+        }
         if let Some(prev_field) = self.focused_field {
             let same_field = matches!(
                 clicked_widget,
@@ -2556,7 +2822,10 @@ impl UiState {
 
         if let Some((rect, action)) = clicked_widget {
             match action {
-                WidgetAction::DocumentHelp(_)
+                WidgetAction::DocumentMenu
+                | WidgetAction::ClearRecentDocuments
+                | WidgetAction::ForgetDocument(_)
+                | WidgetAction::DocumentHelp(_)
                 | WidgetAction::DocumentFolder(_)
                 | WidgetAction::DocumentCopy(_)
                 | WidgetAction::DocumentFilter(_)
@@ -2850,7 +3119,7 @@ impl UiState {
                     self.config.fullscreen_auto_hide = !self.config.fullscreen_auto_hide;
                     effects.push(UiEffect::SaveConfig);
                 }
-                WidgetAction::DocumentLauncher => effects.push(UiEffect::DocumentLauncher),
+                WidgetAction::DocumentIndexGuide | WidgetAction::DocumentSetup | WidgetAction::DocumentLauncher => {}
                 WidgetAction::ToggleGhostMode => {
                     self.config.ghost_mode = !self.config.ghost_mode;
                     effects.push(UiEffect::ApplyGhostMode(self.config.ghost_mode));
@@ -2953,10 +3222,34 @@ impl UiState {
         (effects, drag_ok)
     }
 
-    pub fn on_mouse_up(&mut self, x: f32) -> Vec<UiEffect> {
+    pub fn on_mouse_up(&mut self, x: f32, y: f32) -> Vec<UiEffect> {
+        if let Some((rect, action)) = self.pressed_quick_action.take() {
+            if self.expanded && self.expanded_panel == ExpandedPanel::Quick && rect.contains(x, y) {
+                let mut effects = Vec::new();
+                let effect = match action {
+                    WidgetAction::DocumentIndexGuide => {
+                        self.show_index_guide = !self.show_index_guide;
+                        self.dirty = true;
+                        return effects;
+                    }
+                    WidgetAction::DocumentHelp(false) => UiEffect::DocumentHelp(false),
+                    WidgetAction::DocumentSetup => UiEffect::DocumentSetup,
+                    WidgetAction::DocumentLauncher => UiEffect::DocumentLauncher,
+                    _ => return effects,
+                };
+                if matches!(effect, UiEffect::DocumentLauncher)
+                    && self.focused_field == Some(FieldId::QuickCapture)
+                {
+                    self.commit_focused_field(&mut effects);
+                }
+                effects.push(effect);
+                return effects;
+            }
+            return vec![];
+        }
         if let Some(p) = self.documents.as_mut() {
             if let Some((path, _, _)) = p.pressed.take() {
-                if !p.stale && p.hits.get(p.selected).is_some_and(|h| h.path == path) {
+                if p.results_current(&self.edit_buffer, &self.config.document_filter) && p.hits.get(p.selected).is_some_and(|h| h.path == path) {
                     return vec![UiEffect::OpenDocument(path)];
                 }
             }
@@ -3079,7 +3372,7 @@ impl UiState {
                     self.dirty = true;
                     return effects;
                 }
-                ' ' if p.browsing => {
+                ' ' if p.browsing && p.results_current(&self.edit_buffer, &self.config.document_filter) => {
                     p.preview = if p.preview.is_some() {
                         None
                     } else {
@@ -6279,6 +6572,59 @@ impl UiState {
                 self.config.specular_intensity,
             );
 
+            let vi = Lang::from_code(&self.config.language) == Lang::Vi;
+            let search = RectF {
+                x: panel_x + 10.0,
+                y: panel_y + 8.0 * s,
+                w: panel_w - 20.0 - 88.0 * s,
+                h: 34.0 * s,
+            };
+            let check = RectF {
+                x: search.x + search.w + 6.0 * s,
+                y: search.y,
+                w: 82.0 * s,
+                h: search.h,
+            };
+            let guide = self.show_index_guide;
+            let label = |viet, english| if vi { viet } else { english };
+            let (primary, secondary) = if guide {
+                let half = (search.w - 6.0 * s) / 2.0;
+                let open = RectF { w: half, ..search };
+                let status = RectF { x: search.x + half + 6.0 * s, w: half, ..search };
+                ((open, label("Mở Kensaku", "Open Kensaku"), WidgetAction::DocumentHelp(false)),
+                 Some((status, label("Kiểm tra", "Check index"), WidgetAction::DocumentSetup)))
+            } else {
+                ((search, label("⌕  Tìm tài liệu…", "⌕  Find documents…"), WidgetAction::DocumentLauncher), None)
+            };
+            let guide_label = if guide { label("Quay lại", "Back") } else { label("Tạo chỉ mục", "Index setup") };
+            let navigation = (check, guide_label, WidgetAction::DocumentIndexGuide);
+            for (rect, label, action) in [primary, navigation].into_iter().chain(secondary) {
+                r.draw_glass_pill_btn(
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    9.0 * s,
+                    rect.contains(self.mouse_x, self.mouse_y),
+                    false,
+                    accent,
+                );
+                r.draw_text(
+                    label,
+                    rect.x + 6.0 * s,
+                    rect.y,
+                    rect.w - 12.0 * s,
+                    rect.h,
+                    family,
+                    12.0 * fscale,
+                    600,
+                    pal.text_primary,
+                    TextAlign::Center,
+                    crisp,
+                );
+                self.widgets.push(HitItem { rect, action });
+            }
+
             // Row 1: 5 one-tap Quick Toggles (Mic | DND | Capture | BT | Ghost)
             let toggles = [
                 (tr.quick_mic, self.mic_muted, WidgetAction::ToggleMicMute),
@@ -6290,55 +6636,58 @@ impl UiState {
                     self.config.ghost_mode,
                     WidgetAction::ToggleGhostMode,
                 ),
-                (
-                    if self.config.language == "en" {
-                        "⌕ Find"
-                    } else {
-                        "⌕ Tìm"
-                    },
-                    false,
-                    WidgetAction::DocumentLauncher,
-                ),
             ];
             let btn_gap = 6.0;
-            let btn_w = ((panel_w - 20.0 - btn_gap * 5.0) / 6.0).max(40.0);
-            let btn_y = panel_y + 12.0;
+            let btn_w = ((panel_w - 20.0 - btn_gap * 4.0) / 5.0).max(40.0);
+            let btn_y = search.y + search.h + 8.0 * s;
             let btn_h = 34.0;
-            for (i, (lbl, is_active, act)) in toggles.into_iter().enumerate() {
-                let bx = panel_x + 10.0 + i as f32 * (btn_w + btn_gap);
-                let br = RectF {
-                    x: bx,
-                    y: btn_y,
-                    w: btn_w,
-                    h: btn_h,
-                };
-                let hov = br.contains(self.mouse_x, self.mouse_y);
-                r.draw_glass_pill_btn(bx, btn_y, btn_w, btn_h, 11.0, hov, is_active, accent);
-                r.draw_text(
-                    lbl,
-                    bx,
-                    btn_y,
-                    btn_w,
-                    btn_h,
-                    family,
-                    10.8 * fscale,
-                    if is_active { 700 } else { 600 },
-                    if is_active {
-                        if i == 0 {
-                            Rgba::u8(244, 112, 103, 0.98)
+            if guide {
+                for (line, text) in [
+                    label("1. Mở Kensaku và chọn thư mục chứa tài liệu.", "1. Open Kensaku and choose your documents folder."),
+                    label("2. Quét xong, bấm Kiểm tra rồi quay lại tìm tên tệp.", "2. Once scanned, check the index, then go back to search."),
+                ].into_iter().enumerate() {
+                    r.draw_text(text, search.x, btn_y + line as f32 * btn_h / 2.0,
+                        panel_w - 20.0, btn_h / 2.0, family, 11.0 * fscale, 500,
+                        pal.text_primary, TextAlign::Left, crisp);
+                }
+            } else {
+                for (i, (lbl, is_active, act)) in toggles.into_iter().enumerate() {
+                    let bx = panel_x + 10.0 + i as f32 * (btn_w + btn_gap);
+                    let br = RectF {
+                        x: bx,
+                        y: btn_y,
+                        w: btn_w,
+                        h: btn_h,
+                    };
+                    let hov = br.contains(self.mouse_x, self.mouse_y);
+                    r.draw_glass_pill_btn(bx, btn_y, btn_w, btn_h, 11.0, hov, is_active, accent);
+                    r.draw_text(
+                        lbl,
+                        bx,
+                        btn_y,
+                        btn_w,
+                        btn_h,
+                        family,
+                        10.8 * fscale,
+                        if is_active { 700 } else { 600 },
+                        if is_active {
+                            if i == 0 {
+                                Rgba::u8(244, 112, 103, 0.98)
+                            } else {
+                                accent
+                            }
                         } else {
-                            accent
-                        }
-                    } else {
-                        pal.text_primary
-                    },
-                    TextAlign::Center,
-                    crisp,
-                );
-                self.widgets.push(HitItem {
-                    rect: br,
-                    action: act,
-                });
+                            pal.text_primary
+                        },
+                        TextAlign::Center,
+                        crisp,
+                    );
+                    self.widgets.push(HitItem {
+                        rect: br,
+                        action: act,
+                    });
+                }
+
             }
 
             // Row 2: Quick Capture & Instant Timer input
@@ -11571,6 +11920,7 @@ mod tests {
         {
             let p = ui.documents.as_mut().unwrap();
             p.query = "c s".into();
+            p.filter = "all".into();
             p.hits.push(crate::documents::Hit {
                 path: r"C:\sample.pdf".into(),
                 modified: 0,
@@ -11584,11 +11934,73 @@ mod tests {
             ui.on_char('\r').first(),
             Some(UiEffect::OpenDocument(_))
         ));
+        ui.config.document_filter = "docx".into();
+        assert!(ui.on_char('\r').is_empty());
+        assert!(ui.document_aux(0, false).is_empty());
+        ui.config.document_filter = "all".into();
         ui.edit_buffer.push('x');
         assert!(ui.on_char('\r').is_empty());
+        assert!(ui.document_aux(0, true).is_empty());
+        ui.documents.as_mut().unwrap().pressed = Some((r"C:\sample.pdf".into(), 0., 0.));
+        assert!(ui.on_mouse_move(20., 20.).is_empty());
         assert!(matches!(
             ui.on_char('\x1b').first(),
             Some(UiEffect::CloseDocuments(true))
+        ));
+    }
+
+    #[test]
+    fn search_hover_prewarms_and_only_click_release_inside_opens() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 10.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.expanded = true;
+        ui.expanded_panel = ExpandedPanel::Quick;
+        ui.widgets.push(HitItem {
+            rect: RectF {
+                x: 0.,
+                y: 0.,
+                w: 90.,
+                h: 30.,
+            },
+            action: WidgetAction::DocumentLauncher,
+        });
+        assert!(matches!(
+            ui.on_mouse_move(15., 15.).as_slice(),
+            [UiEffect::PrewarmDocuments]
+        ));
+        assert!(ui.on_mouse_move(20., 15.).is_empty());
+        assert!(ui.on_mouse_down(20., 15.).0.is_empty());
+        assert!(ui.on_mouse_up(100., 15.).is_empty());
+        ui.on_mouse_down(20., 15.);
+        assert!(matches!(
+            ui.on_mouse_up(20., 15.).as_slice(),
+            [UiEffect::DocumentLauncher]
+        ));
+        assert!(ui.on_mouse_up(20., 15.).is_empty());
+        ui.widgets[0].action = WidgetAction::DocumentIndexGuide;
+        ui.on_mouse_down(20., 15.);
+        ui.on_mouse_up(110., 15.);
+        assert!(!ui.show_index_guide);
+        ui.on_mouse_down(20., 15.);
+        ui.on_mouse_up(20., 15.);
+        assert!(ui.show_index_guide);
+        ui.widgets[0].action = WidgetAction::DocumentHelp(false);
+        ui.on_mouse_down(20., 15.);
+        assert!(matches!(ui.on_mouse_up(20., 15.).as_slice(), [UiEffect::DocumentHelp(false)]));
+        ui.widgets[0].action = WidgetAction::DocumentSetup;
+        assert!(ui.on_mouse_down(20., 15.).0.is_empty());
+        assert!(ui.on_mouse_up(110., 15.).is_empty());
+        ui.on_mouse_down(20., 15.);
+        assert!(matches!(
+            ui.on_mouse_up(20., 15.).as_slice(),
+            [UiEffect::DocumentSetup]
         ));
     }
 

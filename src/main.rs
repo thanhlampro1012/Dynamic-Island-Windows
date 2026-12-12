@@ -11,6 +11,7 @@ mod audio;
 mod backdrop;
 mod clipboard;
 mod config;
+mod document_setup;
 mod documents;
 mod i18n;
 mod live_activity;

@@ -1,21 +1,24 @@
 use crate::i18n::{self, Lang};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    GetWindowLongW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow, SetWindowLongW,
-    TrackPopupMenu, GWL_EXSTYLE, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL, WS_EX_NOACTIVATE,
+    GetWindowRect, AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    GetSystemMetrics, GetWindowLongW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow,
+    SetWindowLongW, TrackPopupMenu, GWL_EXSTYLE, HICON, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL, WS_EX_NOACTIVATE,
 };
 
 pub const CMD_TOGGLE_VISIBLE: u32 = 1001;
 pub const CMD_OPEN_STUDIO: u32 = 1002;
+pub const CMD_RESULT_MENU: u32 = 1010;
+pub const CMD_DOCUMENT_SETUP: u32 = 1008;
+pub const CMD_CHOOSE_CLI: u32 = 1009;
 pub const CMD_DOCUMENT_SEARCH: u32 = 1007;
 pub const CMD_QUIT: u32 = 1004;
 pub const CMD_QUICK_CAPTURE: u32 = 1005;
@@ -23,6 +26,35 @@ pub const CMD_QUICK_CAPTURE: u32 = 1005;
 pub const CMD_MIC_MUTE: u32 = 1006;
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Native menu items are exposed by Windows to keyboard users and screen readers.
+pub fn show_document_menu(hwnd: HWND, labels: impl Iterator<Item = String>) -> Option<usize> {
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for (i, label) in labels.enumerate() {
+            let text: Vec<u16> = label
+                .replace('&', "&&")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, PCWSTR(text.as_ptr()));
+        }
+        let mut rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
+            rect.left + (rect.right - rect.left) / 2,
+            rect.top + 32,
+            0,
+            hwnd,
+            None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        (id as usize).checked_sub(1)
+    }
+}
 
 /// Shows the system tray context menu OUTSIDE any `APP_CTX` RefCell borrow and returns the
 /// selected command ID (`0` if dismissed).
@@ -42,6 +74,11 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
         "Find documents"
     } else {
         "Tìm tài liệu"
+    });
+    let w_setup = to_w(if matches!(lang, Lang::En) {
+        "About and search setup"
+    } else {
+        "Giới thiệu và kiểm tra tìm kiếm"
     });
     let w_quit = to_w(s.tray_quit);
     let mut selected_cmd: u32 = 0;
@@ -70,6 +107,12 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
                 MF_STRING,
                 CMD_DOCUMENT_SEARCH as usize,
                 PCWSTR(w_search.as_ptr()),
+            );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_DOCUMENT_SETUP as usize,
+                PCWSTR(w_setup.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, PCWSTR(w_quit.as_ptr()));

@@ -84,8 +84,24 @@ File thực thi sau khi build nằm tại `target/release/dynamic-rust.exe`.
 
 ### Tìm tài liệu trong Island
 
-Mở **Nhanh → Tìm**, chọn **Tìm tài liệu** trong menu khay, hoặc dùng cánh **Island** trên PieWheel. Chọn thư mục và tạo chỉ mục trong Kensaku trước. Đặt `kensaku-cli.exe` cạnh Island, trong `PATH`, hoặc đặt `KENSAKU_CLI` thành đường dẫn tuyệt đối đến CLI. [Tải Kensaku](https://github.com/yjid/kensaku/releases)
+Mở tab **Nhanh** rồi bấm ô **Tìm tài liệu…** ở hàng đầu, chọn **Tìm tài liệu** trong menu khay, hoặc dùng cánh **Island** trên PieWheel. Chọn thư mục và tạo chỉ mục trong Kensaku trước. Đặt `kensaku-cli.exe` cạnh Island, trong `PATH`, hoặc đặt `KENSAKU_CLI` thành đường dẫn tuyệt đối đến CLI. [Tải Kensaku](https://github.com/yjid/kensaku/releases)
+
+Trong tab **Nhanh**, chọn **Tạo chỉ mục → Mở Kensaku**, chọn thư mục chứa tài liệu và đợi quét xong. Bấm **Kiểm tra** để xem số tệp đã lập chỉ mục và tối đa năm thư mục Kensaku đang theo dõi. Nếu còn 0 tệp, kiểm tra lại thư mục đã chọn và chờ quét xong. Khi có tệp, bấm **Quay lại → Tìm tài liệu…** rồi nhập tên tệp.
+
+Nút **Kiểm tra** trong hướng dẫn (cũng có trong menu khay **Giới thiệu và kiểm tra tìm kiếm**) hiển thị phiên bản và đường dẫn Island đang chạy, trạng thái PieWheel, CLI và chỉ mục. Khi thiếu CLI, có thể chọn `kensaku-cli.exe` hoặc mở hướng dẫn cài. Rê vào ô tìm để làm nóng Kensaku, rồi bấm để mở.
 
 Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để xem trích đoạn, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
 
+Nhấn **F10** để đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
+
 Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
+
+### Đo tốc độ tìm tài liệu trên Windows
+
+Đóng bản Island đang chạy, chọn một từ khóa chắc chắn có kết quả, rồi chạy benchmark bằng Python 3 với đường dẫn trên máy mình.
+
+```powershell
+python .\tools\benchmark_documents.py --island ".\target\release\dynamic-rust.exe" --cli ".\kensaku-cli.exe" --index "D:\Kensaku\data" --query "fp hw"
+```
+
+`--index` trỏ tới thư mục dữ liệu Kensaku chứa `metadata.db` và thư mục con `index`. Benchmark dùng cấu hình Island tạm và giữ nguyên cấu hình đang dùng. Báo cáo gồm lần mở với worker mới, median và P95 của 20 lượt mở nóng, rồi một lần mở sau khi worker hết hạn. Trong các cặp số, giá trị đầu là thời gian từ IPC đến khi vẽ ô nhập, giá trị sau là thời gian từ lúc nhận truy vấn tìm kiếm đến lô kết quả đầu. CPU tính theo một lõi logic, RAM là working set của riêng Island.

@@ -52,6 +52,7 @@ pub struct AppConfig {
     pub auto_hide_edge: bool,     // auto-tuck pill into top screen edge when idle, reveal on hover
     pub magnetic_snap: bool, // magnetically snap pill to top-center/corners/edges while dragging
     pub document_timeout_ms: u64,
+    pub document_cli: Option<PathBuf>,
     pub document_filter: String,
     pub recent_documents: Vec<std::path::PathBuf>,
     pub pinned_files: Vec<String>, // persisted File Drop Shelf references (never copied/moved)
@@ -132,6 +133,7 @@ impl Default for AppConfig {
             auto_hide_edge: false,
             magnetic_snap: true,
             document_timeout_ms: 8000,
+            document_cli: None,
             document_filter: "all".into(),
             recent_documents: Vec::new(),
             pinned_files: Vec::new(),

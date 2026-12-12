@@ -15,6 +15,7 @@ struct Wire {
     kind: String,
     title: String,
     body: String,
+    truncated: bool,
     ms: u64,
 }
 
@@ -33,7 +34,7 @@ pub enum Msg {
     /// Mở ô Ghi chú nhanh & Hẹn giờ (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
     QuickCapture,
     Prewarm,
-    DocumentSearch(String, Option<String>),
+    DocumentSearch(String, Option<String>, bool),
     /// Tắt / bật micro toàn máy (thay cho Ctrl+Shift+M cũ).
     MicMute,
 }
@@ -94,6 +95,14 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
                 "pdf" | "docx" | "xlsx" | "pptx" | "image" | "all" => Some(w.title),
                 _ => None,
             },
+            w.truncated
+                || w.body
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .count()
+                    > 160,
         )),
         "mic_mute" => Some(Msg::MicMute),
         _ => None,
@@ -129,7 +138,11 @@ mod tests {
         }
         assert_eq!(
             parse(br#"{"app":"PieWheel","kind":"document_search","v":1,"title":"pdf"}"#),
-            Some(Msg::DocumentSearch(String::new(), Some("pdf".into())))
+            Some(Msg::DocumentSearch(
+                String::new(),
+                Some("pdf".into()),
+                false
+            ))
         );
     }
 
@@ -174,7 +187,7 @@ mod tests {
         let msg = serde_json::json!({"v":1,"app":"PieWheel","kind":"document_search","body":"đ".repeat(190)});
         assert_eq!(
             parse(msg.to_string().as_bytes()),
-            Some(Msg::DocumentSearch("đ".repeat(160), None))
+            Some(Msg::DocumentSearch("đ".repeat(160), None, true))
         );
     }
 

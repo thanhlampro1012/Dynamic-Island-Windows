@@ -7,7 +7,7 @@ use std::{
     env,
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -43,6 +43,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn document_results_rank_names_and_preserve_the_browsed_file() {
+        let hit = |path: &str| Hit {
+            path: PathBuf::from(path),
+            snippet: Some("cơ sở".into()),
+            modified: 0,
+        };
+        let a = hit("Term 1/DB/Lecture.pdf");
+        let b = hit("Project/DB/Lecture.pdf");
+        let exact = hit("Notes/Cơ sở.pdf");
+        let partial = hit("Notes/Ôn cơ sở.pdf");
+        let mut panel = Panel {
+            query: "co so".into(),
+            ..Default::default()
+        };
+        panel.accept_hits(vec![a.clone(), b.clone(), partial.clone()]);
+        panel.selected = 2;
+        panel.browsing = true;
+        panel.accept_hits(vec![exact.clone(), partial, b, a.clone()]);
+        assert_eq!(panel.hits[0].path, exact.path);
+        assert_eq!(
+            panel.hits[panel.selected].path,
+            PathBuf::from("Project/DB/Lecture.pdf")
+        );
+        assert_eq!(
+            PathBuf::from(panel.folder_label(3)),
+            PathBuf::from("Term 1/DB")
+        );
+        assert_eq!(
+            PathBuf::from(panel.folder_label(2)),
+            PathBuf::from("Project/DB")
+        );
+    }
+
+    #[test]
     fn highlights_original_unicode_offsets() {
         let s = "Bài: CƠ SỞ DỮ LIỆU.";
         let (a, b) = highlight(s, "co so du lieu").unwrap();
@@ -55,8 +89,17 @@ mod tests {
     #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
     fn indexed_pdf_via_stdio() {
         let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
-        let mut c = Client::open(Duration::from_secs(8)).unwrap();
-        for query in ["cơ sở dữ liệu", "co so du lieu"] {
+        assert!(matches!(
+            check_setup(None, Duration::from_secs(8)),
+            Setup::Index(_, IndexState { files: 1.., .. })
+        ));
+        let mut c = Client::open(Duration::from_secs(8), &cli_path(None).unwrap()).unwrap();
+        for query in [
+            "cơ sở dữ liệu",
+            "co so du lieu",
+            "co  so du lieu",
+            "co\u{31b} so\u{31b}\u{309} du\u{31b}\u{303} lie\u{302}\u{323}u",
+        ] {
             let started = std::time::Instant::now();
             let first = std::cell::Cell::new(None);
             let hits = c
@@ -90,6 +133,11 @@ mod tests {
 pub struct Panel {
     pub query: String,
     pub hits: Vec<Hit>,
+    pub unavailable: std::collections::HashSet<PathBuf>,
+    pub copied: Option<PathBuf>,
+    pub confirm_clear: bool,
+    pub source_truncated: bool,
+    pub native_menu: bool,
     pub selected: usize,
     pub browsing: bool,
     pub preview: Option<String>,
@@ -108,6 +156,72 @@ pub struct Panel {
     pub error: String,
 }
 
+fn rank_by_name(hits: &mut [Hit], query: &str) {
+    let query = folded(query.trim());
+    hits.sort_by_key(|h| {
+        let name = folded(&h.path.file_name().unwrap_or_default().to_string_lossy());
+        let stem = folded(&h.path.file_stem().unwrap_or_default().to_string_lossy());
+        if name == query || stem == query {
+            0
+        } else if name.starts_with(&query) {
+            1
+        } else if name.contains(&query) {
+            2
+        } else {
+            3
+        }
+    });
+}
+
+impl Panel {
+    pub fn results_current(&self, input: &str, filter: &str) -> bool {
+        !self.stale && self.query == input.trim() && self.filter == filter
+    }
+
+    pub fn accept_hits(&mut self, mut hits: Vec<Hit>) {
+        rank_by_name(&mut hits, &self.query);
+        self.selected = self
+            .hits
+            .get(self.selected)
+            .filter(|_| self.browsing && !self.stale)
+            .and_then(|old| hits.iter().position(|h| h.path == old.path))
+            .unwrap_or(0);
+        if self.stale
+            || !self
+                .hits
+                .iter()
+                .map(|h| &h.path)
+                .eq(hits.iter().map(|h| &h.path))
+        {
+            self.arrived = Some(std::time::Instant::now());
+        }
+        self.hits = hits;
+        self.stale = false;
+    }
+
+    pub fn folder_label(&self, index: usize) -> String {
+        let path = &self.hits[index].path;
+        let Some(parent) = path.parent() else {
+            return String::new();
+        };
+        let mut suffix = PathBuf::new();
+        for component in parent.components().rev() {
+            suffix = Path::new(component.as_os_str()).join(suffix);
+            if !self.hits.iter().enumerate().any(|(i, h)| {
+                i != index
+                    && h.path.file_name() == path.file_name()
+                    && h.path.parent().is_some_and(|p| p.ends_with(&suffix))
+            }) {
+                break;
+            }
+        }
+        suffix
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_owned()
+    }
+}
+
 pub const FILTERS: [(&str, &str); 6] = [
     ("all", ""),
     ("pdf", "ext:pdf"),
@@ -123,7 +237,11 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(timeout: Duration, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn start(
+        configured: Option<PathBuf>,
+        timeout: Duration,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         let (tx, requests) = mpsc::channel();
         let (send, replies) = mpsc::channel();
         let latest = Arc::new(AtomicU64::new(0));
@@ -138,7 +256,9 @@ impl Worker {
                 let (id, task) = request;
                 let result = (|| {
                     if client.is_none() {
-                        client = Some(Client::open(timeout)?);
+                        let path = cli_path(configured.as_deref())
+                            .ok_or("kensaku-cli.exe · PATH / KENSAKU_CLI")?;
+                        client = Some(Client::open(timeout, &path)?);
                     }
                     let client = client.as_mut().unwrap();
                     match task {
@@ -204,9 +324,15 @@ impl Drop for Client {
     }
 }
 
-fn cli_path() -> Option<PathBuf> {
-    env::var_os("KENSAKU_CLI")
-        .map(PathBuf::from)
+fn cli_path(configured: Option<&Path>) -> Option<PathBuf> {
+    configured
+        .map(Path::to_owned)
+        .filter(|p| p.is_absolute() && p.is_file())
+        .or_else(|| {
+            env::var_os("KENSAKU_CLI")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_file())
+        })
         .or_else(|| {
             Some(env::current_exe().ok()?.with_file_name("kensaku-cli.exe")).filter(|p| p.is_file())
         })
@@ -219,15 +345,40 @@ fn cli_path() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-pub fn open_kensaku() -> bool {
-    cli_path()
+#[derive(Deserialize)]
+pub struct IndexState {
+    pub files: u64,
+    pub roots: Option<Vec<String>>,
+}
+
+pub enum Setup {
+    MissingCli,
+    MissingIndex(PathBuf),
+    Index(PathBuf, IndexState),
+    Error(PathBuf, String),
+}
+
+pub fn check_setup(configured: Option<&Path>, timeout: Duration) -> Setup {
+    let Some(path) = cli_path(configured) else {
+        return Setup::MissingCli;
+    };
+    let result = Client::open(timeout, &path)
+        .and_then(|mut c| c.call("index_state", json!({})))
+        .and_then(|state| serde_json::from_value(state).map_err(|e| e.to_string()));
+    match result {
+        Ok(state) => Setup::Index(path, state),
+        Err(e) if e.to_ascii_lowercase().contains("no kensaku index") => Setup::MissingIndex(path),
+        Err(e) => Setup::Error(path, e),
+    }
+}
+pub fn open_kensaku(configured: Option<&Path>) -> bool {
+    cli_path(configured)
         .map(|p| p.with_file_name("kensaku.exe"))
         .filter(|p| p.is_file())
         .is_some_and(|p| std::process::Command::new(p).spawn().is_ok())
 }
 impl Client {
-    fn open(timeout: Duration) -> Result<Self, String> {
-        let path = cli_path().ok_or("kensaku-cli.exe · PATH / KENSAKU_CLI")?;
+    fn open(timeout: Duration, path: &Path) -> Result<Self, String> {
         let mut child = Command::new(path)
             .arg("mcp")
             .creation_flags(0x08000000)
@@ -277,7 +428,8 @@ impl Client {
         current: &impl Fn() -> bool,
     ) -> Result<Vec<Hit>, String> {
         let mut hits = Vec::new();
-        let mut args = json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{limit}});
+        let mut args =
+            json!({"query":format!("{scope} {query}"),"page_size":if scope.is_empty(){50}else{18}});
         while current() {
             let data = self.call("search", args.clone())?;
             let rows: Vec<Hit> =
@@ -316,10 +468,12 @@ impl Client {
                         ))
                 {
                     hits.push(h);
-                    if hits.len() == limit as usize {
-                        return Ok(hits);
-                    }
                 }
+            }
+            rank_by_name(&mut hits, query);
+            if hits.len() >= limit as usize {
+                hits.truncate(limit as usize);
+                return Ok(hits);
             }
             let Some(next) = data["next_cursor"].as_str() else {
                 break;
@@ -376,7 +530,7 @@ impl Client {
         if hits.len() == 6 || !current() {
             return Ok(hits);
         }
-        if let Some(pattern) = accent_pattern(&query.to_ascii_lowercase()) {
+        if let Some(pattern) = accent_pattern(&folded(query)) {
             // Bound this secondary lookup for interactive typing. Verify the entire
             // accent-folded phrase before inserting any candidate from the token search.
             for mut hit in self.hits(&format!("re:\"{pattern}\""), scope, 6, &current)? {

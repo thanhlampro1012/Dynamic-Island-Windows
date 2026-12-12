@@ -429,7 +429,8 @@ struct AppContext {
     clip_quiet_until: Option<Instant>,
     document_session: Option<DocumentSession>,
     warm_documents: Option<(crate::documents::Worker, u64)>,
-    pending_query: Option<(String, Option<String>, Instant)>,
+    pending_surrogate: Option<u16>,
+    pending_query: Option<(String, Option<String>, bool, Instant)>,
 }
 
 thread_local! {
@@ -1142,6 +1143,65 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 sync_lyrics_request(ctx);
                 sync_timers(ctx);
             }
+            UiEffect::DocumentMenu => unsafe {
+                let _ = PostMessageW(
+                    ctx.hwnd,
+                    WM_COMMAND,
+                    WPARAM(crate::tray::CMD_RESULT_MENU as usize),
+                    LPARAM(0),
+                );
+            },
+            UiEffect::EditDocumentQuery => {
+                if let Some(p) = ctx.ui.documents.as_mut() {
+                    p.browsing = false;
+                    p.preview = None;
+                    ctx.ui.edit_select_all = true;
+                    ctx.ui.dirty = true;
+                }
+            }
+            UiEffect::ResetDocumentFilter => {
+                ctx.ui.config.document_filter = "all".into();
+                let _ = config::save_config(&ctx.ui.config);
+                sync_documents(ctx);
+            }
+            UiEffect::ForgetRecent(path) => {
+                ctx.ui.config.recent_documents.retain(|v| v != &path);
+                let _ = config::save_config(&ctx.ui.config);
+                if let Some(p) = ctx.ui.documents.as_mut() {
+                    p.filter.clear();
+                }
+                sync_documents(ctx);
+            }
+            UiEffect::ClearRecent => {
+                if let Some(p) = ctx.ui.documents.as_mut() {
+                    if p.confirm_clear {
+                        ctx.ui.config.recent_documents.clear();
+                        let _ = config::save_config(&ctx.ui.config);
+                        p.filter.clear();
+                    } else {
+                        p.confirm_clear = true;
+                    }
+                }
+                ctx.ui.dirty = true;
+                sync_documents(ctx);
+            }
+            UiEffect::CopyDocument(path) => {
+                let text = path.to_string_lossy().into_owned();
+                if clipboard::write_clipboard_text(&text) {
+                    ctx.ui.clipboard_history.ignore_next = Some(text);
+                    if let Some(p) = ctx.ui.documents.as_mut() {
+                        p.copied = Some(path);
+                    }
+                } else if let Some(p) = ctx.ui.documents.as_mut() {
+                    p.error = if ctx.ui.config.language == "en" {
+                        "Clipboard unavailable"
+                    } else {
+                        "Không thể chép vào clipboard"
+                    }
+                    .into();
+                }
+                ctx.ui.dirty = true;
+            }
             UiEffect::RevealDocument(path) => {
                 if std::process::Command::new("explorer.exe")
                     .arg(format!("/select,{}", path.display()))
@@ -1165,11 +1225,20 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 }
             }
             UiEffect::DocumentHelp(install) => {
-                if install || !crate::documents::open_kensaku() {
+                if install || !crate::documents::open_kensaku(ctx.ui.config.document_cli.as_deref())
+                {
                     system::open_file_path("https://github.com/yjid/kensaku#installation");
                 }
             }
             UiEffect::PrewarmDocuments => prewarm_documents(ctx),
+            UiEffect::DocumentSetup => unsafe {
+                let _ = PostMessageW(
+                    ctx.hwnd,
+                    WM_COMMAND,
+                    WPARAM(crate::tray::CMD_DOCUMENT_SETUP as usize),
+                    LPARAM(0),
+                );
+            },
             UiEffect::DocumentLauncher => open_documents(ctx, String::new()),
             UiEffect::CloseDocuments(restore) => close_documents(ctx, restore),
             UiEffect::RepositionWindow => {
@@ -1385,6 +1454,7 @@ fn reveal_input(ctx: &mut AppContext) {
 }
 
 struct DocumentSession {
+    availability: std::sync::mpsc::Receiver<(std::path::PathBuf, bool)>,
     worker: crate::documents::Worker,
     generation: u64,
     preview_path: Option<std::path::PathBuf>,
@@ -1415,6 +1485,7 @@ fn place_document_panel(ctx: &mut AppContext) {
 fn document_worker(ctx: &AppContext) -> crate::documents::Worker {
     let hwnd = ctx.hwnd.0 as isize;
     crate::documents::Worker::start(
+        ctx.ui.config.document_cli.clone(),
         std::time::Duration::from_millis(ctx.ui.config.document_timeout_ms.clamp(100, 60000)),
         move || unsafe {
             let _ = PostMessageW(HWND(hwnd as *mut _), WM_APP_DOCUMENTS, WPARAM(0), LPARAM(0));
@@ -1446,6 +1517,8 @@ fn open_documents(ctx: &mut AppContext, query: String) {
         let _ = GetCursorPos(&mut point);
     }
     unsafe {
+        // A previous drag must not dismiss the new search session.
+        let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENT_DROP);
         let _ = KillTimer(ctx.hwnd, TIMER_DOCUMENT_IDLE);
     }
     let (worker, generation) = ctx
@@ -1456,7 +1529,25 @@ fn open_documents(ctx: &mut AppContext, query: String) {
         .unwrap_or_else(|| (document_worker(ctx), 0));
     let generation = generation + 1;
     worker.invalidate(generation);
+    let (send, availability) = std::sync::mpsc::channel();
+    let paths = ctx.ui.config.recent_documents.clone();
+    if !paths.is_empty() {
+        let hwnd = ctx.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            for path in paths.into_iter().take(5) {
+                let available = path.is_file();
+                if send.send((path, available)).is_err() {
+                    break;
+                }
+                unsafe {
+                    let _ =
+                        PostMessageW(HWND(hwnd as *mut _), WM_APP_DOCUMENTS, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
     ctx.document_session = Some(DocumentSession {
+        availability,
         worker,
         generation,
         preview_path: None,
@@ -1464,6 +1555,7 @@ fn open_documents(ctx: &mut AppContext, query: String) {
         point,
     });
     place_document_panel(ctx);
+    ctx.pending_surrogate = None;
     ctx.ui.open_documents(query);
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1546,10 +1638,21 @@ fn sync_documents(ctx: &mut AppContext) {
     let (Some(s), Some(p)) = (&mut ctx.document_session, &mut ctx.ui.documents) else {
         return;
     };
+    while let Ok((path, available)) = s.availability.try_recv() {
+        if !available {
+            p.unavailable.insert(path);
+            ctx.ui.dirty = true;
+        }
+    }
     let query = ctx.ui.edit_buffer.trim();
     if query != p.query || p.filter != ctx.ui.config.document_filter {
         s.generation += 1;
         s.worker.invalidate(s.generation);
+        if !p.query.is_empty() && p.query != query {
+            p.source_truncated = false;
+        }
+        p.confirm_clear = false;
+        p.copied = None;
         p.query = query.to_owned();
         p.pressed = None;
         p.filter = ctx.ui.config.document_filter.clone();
@@ -1638,18 +1741,7 @@ fn sync_documents(ctx: &mut AppContext) {
                         perf::document_timing("edit_to_first_hits", t);
                     }
                 }
-                p.selected = p.selected.min(hits.len().saturating_sub(1));
-                if p.stale
-                    || !p
-                        .hits
-                        .iter()
-                        .map(|h| &h.path)
-                        .eq(hits.iter().map(|h| &h.path))
-                {
-                    p.arrived = Some(Instant::now());
-                }
-                p.hits = hits;
-                p.stale = false;
+                p.accept_hits(hits);
             }
             Ok(Output::Preview(text)) => p.preview = Some(text),
             Err(error) => {
@@ -1925,8 +2017,8 @@ unsafe extern "system" fn wnd_proc(
                     return;
                 }
                 ctx.last_capsule_click = None;
-                let (x, _) = mouse_xy(lparam, ctx.dpi);
-                let eff = ctx.ui.on_mouse_up(x);
+                let (x, y) = mouse_xy(lparam, ctx.dpi);
+                let eff = ctx.ui.on_mouse_up(x, y);
                 apply_effects(ctx, eff);
                 sync_timers(ctx);
             });
@@ -1949,13 +2041,16 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_OPEN_DOCUMENTS => {
             with_ctx(|ctx| {
-                if let Some((q, filter, received)) = ctx.pending_query.take() {
+                if let Some((q, filter, truncated, received)) = ctx.pending_query.take() {
                     if let Some(f) = filter {
                         ctx.ui.config.document_filter = f;
                         let _ = config::save_config(&ctx.ui.config);
                     }
                     open_documents(ctx, q);
-                    if let Some(p)=ctx.ui.documents.as_mut(){p.input_paint_started=Some(received);}
+                    if let Some(p) = ctx.ui.documents.as_mut() {
+                        p.input_paint_started = Some(received);
+                        p.source_truncated = truncated;
+                    }
                     if windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == ctx.hwnd {
                         perf::document_timing("ipc_to_foreground", received);
                     }
@@ -1969,10 +2064,27 @@ unsafe extern "system" fn wnd_proc(
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
             with_ctx(|ctx| {
-                if !ctx.ui.documents.as_ref().is_some_and(|p| p.dragging) {
+                if !ctx
+                    .ui
+                    .documents
+                    .as_ref()
+                    .is_some_and(|p| p.dragging || p.native_menu)
+                {
                     close_documents(ctx, false);
                 }
             });
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN
+        | windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+            if wparam.0 == 0x79 && with_ctx(|ctx| ctx.ui.documents.is_some()).unwrap_or(false) =>
+        {
+            let _ = PostMessageW(
+                hwnd,
+                WM_COMMAND,
+                WPARAM(crate::tray::CMD_RESULT_MENU as usize),
+                LPARAM(0),
+            );
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
@@ -1993,12 +2105,14 @@ unsafe extern "system" fn wnd_proc(
             }
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
-                with_ctx(|ctx| {
+            with_ctx(|ctx| {
+                if let Some(ch) =
+                    crate::search_core::input_char(&mut ctx.pending_surrogate, wparam.0 as u32)
+                {
                     let eff = ctx.ui.on_char(ch);
                     apply_effects(ctx, eff);
-                });
-            }
+                }
+            });
             LRESULT(0)
         }
         WM_APP_MEDIA => {
@@ -2127,11 +2241,13 @@ unsafe extern "system" fn wnd_proc(
                     prewarm_documents(ctx);
                     true
                 }
-                piewheel_link::Msg::DocumentSearch(query, filter) => {
+                piewheel_link::Msg::DocumentSearch(query, filter, truncated) => {
+                    // Foreground hooks run asynchronously. Refresh before accepting an IPC open.
+                    check_fullscreen_state(ctx);
                     if !ctx.visible || ctx.hidden_by_fullscreen {
                         return false;
                     }
-                    ctx.pending_query = Some((query, filter, Instant::now()));
+                    ctx.pending_query = Some((query, filter, truncated, Instant::now()));
                     PostMessageW(ctx.hwnd, WM_OPEN_DOCUMENTS, WPARAM(0), LPARAM(0)).is_ok()
                 }
                 piewheel_link::Msg::QuickCapture => {
@@ -2468,6 +2584,72 @@ unsafe extern "system" fn wnd_proc(
                         ctx.ui.dirty = true;
                         sync_timers(ctx);
                     });
+                }
+                crate::tray::CMD_RESULT_MENU => {
+                    let items = with_ctx(|ctx| {
+                        let items = ctx.ui.document_menu_items();
+                        if let Some(p) = ctx.ui.documents.as_mut() {
+                            p.native_menu = true;
+                        }
+                        items
+                    })
+                    .unwrap_or_default();
+                    if !items.is_empty() {
+                        let choice = crate::tray::show_document_menu(
+                            hwnd,
+                            items.iter().map(|(s, _)| s.clone()),
+                        );
+                        with_ctx(|ctx| {
+                            if let Some(p) = ctx.ui.documents.as_mut() {
+                                p.native_menu = false;
+                            } else {
+                                return;
+                            }
+                            if let Some((_, action)) = choice.and_then(|i| items.into_iter().nth(i))
+                            {
+                                apply_effects(ctx, vec![action]);
+                            }
+                        });
+                    }
+                }
+                crate::tray::CMD_DOCUMENT_SETUP => {
+                    if let Some((vi, ms, cli)) = with_ctx(|ctx| {
+                        (
+                            ctx.ui.config.language != "en",
+                            ctx.ui.config.document_timeout_ms,
+                            ctx.ui.config.document_cli.clone(),
+                        )
+                    }) {
+                        crate::document_setup::show(hwnd, vi, ms, cli);
+                    }
+                }
+                crate::tray::CMD_CHOOSE_CLI => {
+                    if let Some(path) = crate::document_setup::choose_cli(hwnd) {
+                        let saved = with_ctx(|ctx| {
+                            let mut cfg = ctx.ui.config.clone();
+                            cfg.document_cli = Some(path);
+                            if config::save_config(&cfg).is_err() {
+                                return false;
+                            }
+                            ctx.ui.config = cfg;
+                            close_documents(ctx, false);
+                            ctx.warm_documents.take();
+                            true
+                        });
+                        if saved == Some(true) {
+                            let _ = PostMessageW(
+                                hwnd,
+                                WM_COMMAND,
+                                WPARAM(crate::tray::CMD_DOCUMENT_SETUP as usize),
+                                LPARAM(0),
+                            );
+                        } else {
+                            crate::document_setup::save_error(
+                                hwnd,
+                                with_ctx(|c| c.ui.config.language != "en").unwrap_or(true),
+                            );
+                        }
+                    }
                 }
                 crate::tray::CMD_DOCUMENT_SEARCH => {
                     with_ctx(|ctx| open_documents(ctx, String::new()));
@@ -2847,6 +3029,7 @@ pub fn run() {
             clip_quiet_until: None,
             document_session: None,
             warm_documents: None,
+            pending_surrogate: None,
             pending_query: None,
         };
         sync_timers(&mut ctx);
