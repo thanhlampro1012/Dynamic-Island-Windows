@@ -430,6 +430,7 @@ struct AppContext {
     clip_quiet_until: Option<Instant>,
     document_session: Option<DocumentSession>,
     index_status: Option<std::sync::mpsc::Receiver<String>>,
+    document_opens: std::collections::HashMap<std::path::PathBuf, u32>,
     warm_documents: Option<(crate::documents::Worker, u64)>,
     pending_surrogate: Option<u16>,
     pending_query: Option<(String, Option<String>, bool, Instant)>,
@@ -1512,6 +1513,9 @@ fn place_document_panel(ctx: &mut AppContext) {
 
 fn check_document_index(ctx: &mut AppContext, details: bool) {
     use crate::documents::Setup;
+    if !details && ctx.index_status.is_some() {
+        return;
+    }
     let vi = ctx.ui.config.language != "en";
     let cli = ctx.ui.config.document_cli.clone();
     let ms = ctx.ui.config.document_timeout_ms;
@@ -1523,7 +1527,7 @@ fn check_document_index(ctx: &mut AppContext, details: bool) {
                 if vi {
                     format!("{} tệp · Quay lại để tìm tài liệu", state.files)
                 } else {
-                    format!("{} files · Go back to search", state.files)
+                    format!("{} {} · Go back to search", state.files, if state.files == 1 { "file" } else { "files" })
                 }
             }
             Setup::Index(_, _) | Setup::MissingIndex(_) => {
@@ -1657,8 +1661,10 @@ fn open_documents(ctx: &mut AppContext, query: String) {
 fn launch_document(ctx: &mut AppContext, path: std::path::PathBuf) {
     if system::open_file_path(&path.to_string_lossy()) {
         ctx.ui.config.recent_documents.retain(|p| p != &path);
+        *ctx.document_opens.entry(path.clone()).or_default() += 1;
         ctx.ui.config.recent_documents.insert(0, path);
         ctx.ui.config.recent_documents.truncate(5);
+        ctx.document_opens.retain(|path, _| ctx.ui.config.recent_documents.contains(path));
         let _ = config::save_config(&ctx.ui.config);
         close_documents(ctx, false);
     } else if let Some(p) = ctx.ui.documents.as_mut() {
@@ -1730,8 +1736,11 @@ fn sync_documents(ctx: &mut AppContext) {
         p.query = query.to_owned();
         p.pressed = None;
         p.filter = ctx.ui.config.document_filter.clone();
+        p.hover = None;
+        p.pressed_pin = None;
         p.stale = !query.is_empty();
         if query.is_empty() {
+            ctx.document_opens.retain(|path, _| ctx.ui.config.recent_documents.contains(path));
             p.hits = ctx
                 .ui
                 .config
@@ -1815,7 +1824,7 @@ fn sync_documents(ctx: &mut AppContext) {
                         perf::document_timing("edit_to_first_hits", t);
                     }
                 }
-                p.accept_hits(hits);
+                p.accept_hits(hits, &ctx.ui.config.recent_documents, &ctx.document_opens);
             }
             Ok(Output::Preview(text)) => p.preview = Some(text),
             Err(error) => {
@@ -3105,6 +3114,7 @@ pub fn run() {
             clip_quiet_until: None,
             document_session: None,
             index_status: None,
+            document_opens: Default::default(),
             warm_documents: None,
             pending_surrogate: None,
             pending_query: None,

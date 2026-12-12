@@ -43,6 +43,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exact_name_beats_frequency_then_recency_breaks_ties() {
+        let mut panel = Panel { query: "db".into(), ..Default::default() };
+        let hits = ["db-old.pdf", "db-new.pdf", "db-used.pdf", "db.pdf"].map(|file| Hit {
+            path: file.into(), snippet: None, modified: 0,
+        });
+        let recent = ["db-new.pdf".into(), "db-used.pdf".into()];
+        let opens = std::collections::HashMap::from([("db-used.pdf".into(), 3)]);
+        panel.accept_hits(hits.to_vec(), &recent, &opens);
+        let names: Vec<_> = panel.hits.iter().map(|h| h.path.to_str().unwrap()).collect();
+        assert_eq!(names, ["db.pdf", "db-used.pdf", "db-new.pdf", "db-old.pdf"]);
+    }
+
+    #[test]
     fn document_results_rank_names_and_preserve_the_browsed_file() {
         let hit = |path: &str| Hit {
             path: PathBuf::from(path),
@@ -57,10 +70,10 @@ mod tests {
             query: "co so".into(),
             ..Default::default()
         };
-        panel.accept_hits(vec![a.clone(), b.clone(), partial.clone()]);
+        panel.accept_hits(vec![a.clone(), b.clone(), partial.clone()], &[], &Default::default());
         panel.selected = 2;
         panel.browsing = true;
-        panel.accept_hits(vec![exact.clone(), partial, b, a.clone()]);
+        panel.accept_hits(vec![exact.clone(), partial, b, a.clone()], &[], &Default::default());
         assert_eq!(panel.hits[0].path, exact.path);
         assert_eq!(
             panel.hits[panel.selected].path,
@@ -129,6 +142,11 @@ mod tests {
     }
 }
 
+pub struct HoverPreview {
+    pub path: PathBuf,
+    pub due: Option<std::time::Instant>,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub query: String,
@@ -141,6 +159,8 @@ pub struct Panel {
     pub selected: usize,
     pub browsing: bool,
     pub preview: Option<String>,
+    pub hover: Option<HoverPreview>,
+    pub pressed_pin: Option<PathBuf>,
     pub filter: String,
     pub stale: bool,
     pub pressed: Option<(PathBuf, f32, f32)>,
@@ -178,7 +198,22 @@ impl Panel {
         !self.stale && self.query == input.trim() && self.filter == filter
     }
 
-    pub fn accept_hits(&mut self, mut hits: Vec<Hit>) {
+    pub fn hover_text(&self) -> Option<&str> {
+        let hover = self.hover.as_ref()?;
+        if hover.due.is_some() || self.stale || self.preview.is_some() || self.native_menu {
+            return None;
+        }
+        let hit = self.hits.iter().find(|hit| hit.path == hover.path)?;
+        hit.snippet.as_deref().filter(|s| !s.trim().is_empty()).or_else(|| hit.path.to_str())
+    }
+
+    pub fn accept_hits(&mut self, mut hits: Vec<Hit>, recent: &[PathBuf], opens: &std::collections::HashMap<PathBuf, u32>) {
+        // Stable name ranking keeps usage as a tie-breaker only.
+        hits.sort_by_key(|hit| {
+            let pos = recent.iter().position(|path| *path == hit.path);
+            let count = pos.and_then(|_| opens.get(&hit.path)).copied().unwrap_or(0);
+            (std::cmp::Reverse(count), pos.unwrap_or(usize::MAX))
+        });
         rank_by_name(&mut hits, &self.query);
         self.selected = self
             .hits
@@ -193,6 +228,8 @@ impl Panel {
                 .map(|h| &h.path)
                 .eq(hits.iter().map(|h| &h.path))
         {
+            self.hover = None;
+            self.pressed_pin = None;
             self.arrived = Some(std::time::Instant::now());
         }
         self.hits = hits;

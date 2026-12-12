@@ -2,6 +2,12 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.10.0 (2026-12-12)
+
+- Giữ chuột trên kết quả 350 ms để xem trích đoạn hoặc đường dẫn. Bấm để mở tệp, thả chuột đúng nút để ghim.
+- Ưu tiên tên khớp chính xác rồi dùng tần suất mở trong phiên và lịch sử gần đây để phân hạng các kết quả cùng mức khớp.
+- Làm mượt chuyển động danh sách và tự kiểm tra số tệp mỗi 8 giây khi đang xem hướng dẫn tạo chỉ mục. Kensaku phụ trách theo dõi thư mục.
+
 ## v1.9.0 (2026-12-12)
 
 - Tab Nhanh hướng dẫn tạo chỉ mục, tự kiểm tra Kensaku và hiển thị số tệp đã lập chỉ mục.

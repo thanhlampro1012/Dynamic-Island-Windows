@@ -185,6 +185,7 @@ pub enum WidgetAction {
     SubmitQuickCapture,
     DocumentFolder(usize),
     DocumentCopy(usize),
+    DocumentPin(usize),
     DocumentFilter(usize),
     DocumentMenu,
     ForgetDocument(usize),
@@ -388,6 +389,7 @@ pub struct UiState {
     // Interaction state
     pressed_quick_action: Option<(RectF, WidgetAction)>,
     show_index_guide: bool,
+    index_refresh_at: Option<Instant>,
     pub index_status: Option<String>,
     pub mouse_x: f32,
     pub mouse_y: f32,
@@ -536,6 +538,7 @@ impl UiState {
             exp_lyr_intro: WrappedBlock::default(),
             pressed_quick_action: None,
             show_index_guide: false,
+            index_refresh_at: None,
             index_status: None,
             mouse_x: -100.0,
             mouse_y: -100.0,
@@ -818,6 +821,7 @@ impl UiState {
             if !p.results_current(&self.edit_buffer, &self.config.document_filter) || p.hits.is_empty() {
                 return;
             }
+            p.hover = None;
             // First arrow enters the list on its first item.
             if p.browsing {
                 p.selected = (p.selected as i32 + delta).clamp(0, p.hits.len() as i32 - 1) as usize;
@@ -856,7 +860,7 @@ impl UiState {
                     format!("{} · {file}", tr("Chép đường dẫn", "Copy path")),
                     UiEffect::CopyDocument(h.path.clone()),
                 ));
-                let pinned = self.shelf_index(&h.path.to_string_lossy()).is_some();
+                let pinned = Self::shelf_index(&self.config.pinned_files, &h.path.to_string_lossy()).is_some();
                 let pin = if pinned {
                     tr("Bỏ ghim", "Unpin from Shelf")
                 } else {
@@ -1164,7 +1168,8 @@ impl UiState {
             let alpha = if p.reduced {
                 1.0
             } else {
-                ((age - (i - first) as f32 * 0.025) / 0.1).clamp(0.0, 1.0)
+                let t = ((age - (i - first) as f32 * 0.018) / 0.14).clamp(0.0, 1.0);
+                1.0 - (1.0 - t).powi(3)
             } * fade;
             let ry = if p.reduced {
                 base_y
@@ -1279,7 +1284,7 @@ impl UiState {
                 left += r.measure_text_width(part, family, 13.0 * fs, weight);
             }
             let hovering = row.contains(self.mouse_x, self.mouse_y) && !p.stale;
-            let actions = if p.query.is_empty() { 4 } else { 3 };
+            let actions = if p.query.is_empty() { 5 } else { 4 };
             let meta_width = if hovering {
                 (tw - actions as f32 * 47.0 * s).max(0.0)
             } else {
@@ -1352,6 +1357,15 @@ impl UiState {
                         WidgetAction::DocumentCopy(i),
                     ),
                     (
+                        match (vi, Self::shelf_index(&self.config.pinned_files, &hit.path.to_string_lossy()).is_some()) {
+                            (true, true) => "Bỏ ghim",
+                            (true, false) => "Ghim",
+                            (false, true) => "Unpin",
+                            (false, false) => "Pin",
+                        },
+                        WidgetAction::DocumentPin(i),
+                    ),
+                    (
                         if vi { "Bỏ" } else { "Forget" },
                         WidgetAction::ForgetDocument(i),
                     ),
@@ -1410,7 +1424,7 @@ impl UiState {
         } else {
             ""
         };
-        let preview = p.preview.as_deref().unwrap_or("");
+        let preview = p.preview.as_deref().or_else(|| p.hover_text()).unwrap_or("");
         let body = if !status.is_empty() { status } else { preview };
         if !body.is_empty() {
             let (lines, n) = wrap_lyric_greedy(r, body, w - 12.0 * s, family, 11.5 * fs, 400);
@@ -1587,12 +1601,12 @@ impl UiState {
         }
     }
 
-    fn shelf_index(&self, path: &str) -> Option<usize> {
-        self.config.pinned_files.iter().position(|p| p.eq_ignore_ascii_case(path))
+    fn shelf_index(files: &[String], path: &str) -> Option<usize> {
+        files.iter().position(|p| p.eq_ignore_ascii_case(path))
     }
 
     fn pin_file(&mut self, path: &str) -> bool {
-        if self.shelf_index(path).is_some() {
+        if Self::shelf_index(&self.config.pinned_files, path).is_some() {
             return false;
         }
         self.config.pinned_files.insert(0, path.to_owned());
@@ -1602,7 +1616,7 @@ impl UiState {
 
     pub fn toggle_document_pin(&mut self, path: &std::path::Path) {
         let name = path.to_string_lossy();
-        if let Some(index) = self.shelf_index(&name) {
+        if let Some(index) = Self::shelf_index(&self.config.pinned_files, &name) {
             self.config.pinned_files.remove(index);
         } else {
             self.pin_file(&name);
@@ -1902,7 +1916,7 @@ impl UiState {
             if let Some(panel) = &self.documents {
                 return (
                     w,
-                    (if panel.preview.is_some() || !panel.error.is_empty() {
+                    (if panel.preview.is_some() || panel.hover_text().is_some() || !panel.error.is_empty() {
                         158.0
                             + 61.0
                                 * panel.hits.len().min(
@@ -2173,6 +2187,10 @@ impl UiState {
                 });
             }
         };
+        consider(self.documents.as_ref().and_then(|p| p.hover.as_ref()?.due));
+        if self.index_guide_visible() {
+            consider(self.index_refresh_at);
+        }
         consider(self.hover_open_at);
         consider(self.collapse_at);
         consider(self.edge_reveal_until);
@@ -2329,9 +2347,25 @@ impl UiState {
         }
     }
 
+    fn index_guide_visible(&self) -> bool {
+        self.show_index_guide && self.expanded && self.expanded_panel == ExpandedPanel::Quick
+            && self.documents.is_none() && !self.settings_open && !self.audio_picker_open
+    }
+
     pub fn tick(&mut self, dt: f32) -> Vec<UiEffect> {
         let mut effects = Vec::new();
         let now = Instant::now();
+
+        if let Some(hover) = self.documents.as_mut().and_then(|p| p.hover.as_mut()) {
+            if hover.due.is_some_and(|due| due <= now) {
+                hover.due = None;
+                self.dirty = true;
+            }
+        }
+        if self.index_guide_visible() && self.index_refresh_at.is_some_and(|due| due <= now) {
+            self.index_refresh_at = Some(now + std::time::Duration::from_secs(8));
+            effects.push(UiEffect::RefreshIndex);
+        }
 
         // Count live FPS ONLY during continuous animation bursts (demand-driven idle sleep = 0% GPU, not "1 FPS"!)
         let fps_elapsed = now.duration_since(self.fps_last_sample).as_secs_f32();
@@ -2585,6 +2619,10 @@ impl UiState {
     }
 
     pub fn on_hover_leave(&mut self) {
+        if let Some(p) = self.documents.as_mut() {
+            self.dirty |= p.hover.take().is_some();
+            p.pressed_pin = None;
+        }
         self.hovered = false;
         self.hover_open_at = None;
 
@@ -2713,6 +2751,22 @@ impl UiState {
             if !p.results_current(&self.edit_buffer, &self.config.document_filter) {
                 p.pressed = None;
             }
+            let row = self.widgets.iter().rev().find(|w| w.rect.contains(x, y));
+            let hit = match row.map(|w| &w.action) {
+                Some(WidgetAction::OpenDocument(i))
+                    if p.results_current(&self.edit_buffer, &self.config.document_filter)
+                        && !p.native_menu && !p.dragging && p.pressed.is_none()
+                        && p.pressed_pin.is_none() && p.preview.is_none() && p.opening.is_none() =>
+                    p.hits.get(*i).filter(|hit| !p.unavailable.contains(&hit.path)),
+                _ => None,
+            };
+            if p.hover.as_ref().map(|h| &h.path) != hit.map(|h| &h.path) {
+                p.hover = hit.map(|h| crate::documents::HoverPreview {
+                    path: h.path.clone(),
+                    due: Some(Instant::now() + std::time::Duration::from_millis(350)),
+                });
+                self.dirty = true;
+            }
             if p.pressed
                 .as_ref()
                 .is_some_and(|(_, sx, sy)| (x - sx).hypot(y - sy) > 6.0)
@@ -2777,7 +2831,14 @@ impl UiState {
             .map(|w| (w.rect, w.action.clone()));
 
         if let Some(p) = self.documents.as_mut() {
+            self.dirty |= p.hover.take().is_some();
+            p.pressed_pin = None;
             match clicked_widget.map(|(_, a)| a) {
+                Some(WidgetAction::DocumentPin(i)) => {
+                    if p.results_current(&self.edit_buffer, &self.config.document_filter) {
+                        p.pressed_pin = p.hits.get(i).map(|hit| hit.path.clone());
+                    }
+                }
                 Some(WidgetAction::DocumentMenu) => effects.push(UiEffect::DocumentMenu),
                 Some(WidgetAction::ClearRecentDocuments) if p.query.is_empty() => {
                     if p.confirm_clear {
@@ -2858,6 +2919,7 @@ impl UiState {
                 | WidgetAction::DocumentHelp(_)
                 | WidgetAction::DocumentFolder(_)
                 | WidgetAction::DocumentCopy(_)
+                | WidgetAction::DocumentPin(_)
                 | WidgetAction::DocumentFilter(_)
                 | WidgetAction::OpenDocument(_)
                 | WidgetAction::CloseDocuments => {}
@@ -3260,6 +3322,7 @@ impl UiState {
                     WidgetAction::DocumentIndexGuide => {
                         self.show_index_guide = !self.show_index_guide;
                         if self.show_index_guide {
+                            self.index_refresh_at = Some(Instant::now() + std::time::Duration::from_secs(8));
                             self.index_status = None;
                             effects.push(UiEffect::RefreshIndex);
                         }
@@ -3282,8 +3345,22 @@ impl UiState {
             return vec![];
         }
         if let Some(p) = self.documents.as_mut() {
+            let target = self.widgets.iter().rev().find(|w| w.rect.contains(x, y)).map(|w| &w.action);
+            if let Some(path) = p.pressed_pin.take() {
+                if let Some(WidgetAction::DocumentPin(i)) = target {
+                    if p.results_current(&self.edit_buffer, &self.config.document_filter)
+                        && p.hits.get(*i).is_some_and(|hit| hit.path == path)
+                    {
+                        return vec![UiEffect::ToggleDocumentPin(path)];
+                    }
+                }
+                return vec![];
+            }
             if let Some((path, _, _)) = p.pressed.take() {
-                if p.results_current(&self.edit_buffer, &self.config.document_filter) && p.hits.get(p.selected).is_some_and(|h| h.path == path) {
+                if matches!(target, Some(WidgetAction::OpenDocument(i)) if *i == p.selected)
+                    && p.results_current(&self.edit_buffer, &self.config.document_filter)
+                    && p.hits.get(p.selected).is_some_and(|h| h.path == path)
+                {
                     return vec![UiEffect::OpenDocument(path)];
                 }
             }
@@ -3390,6 +3467,7 @@ impl UiState {
         };
         if field == FieldId::DocumentQuery {
             let p = self.documents.as_mut().unwrap();
+            p.hover = None;
             match ch {
                 '\x1b' => return vec![UiEffect::CloseDocuments(true)],
                 '\x03' | '\n' => {
@@ -11936,6 +12014,57 @@ mod tests {
     }
 
     #[test]
+    fn document_hover_is_passive_and_pin_requires_release_on_same_target() {
+        let hw = HardwareProfile {
+            detected_refresh_hz: 60,
+            effective_fps_target: 60,
+            effective_hit_test_hz: 60,
+            cpu_cores: 4,
+            total_ram_gb: 8.0,
+            app_ram_mb: 5.0,
+        };
+        let mut ui = UiState::new(AppConfig::default(), hw);
+        ui.open_documents("db".into());
+        let p = ui.documents.as_mut().unwrap();
+        p.query = "db".into();
+        p.filter = "all".into();
+        p.hits.push(crate::documents::Hit {
+            path: "db.pdf".into(),
+            snippet: Some("Sample text".into()),
+            modified: 0,
+        });
+        ui.widgets.push(HitItem {
+            rect: RectF { x: 0., y: 0., w: 80., h: 30. },
+            action: WidgetAction::OpenDocument(0),
+        });
+        let start = Instant::now();
+        assert!(ui.on_mouse_move(10., 10.).is_empty());
+        let p = ui.documents.as_mut().unwrap();
+        assert!(p.hover_text().is_none());
+        let hover = p.hover.as_mut().unwrap();
+        assert!(hover.due.unwrap() >= start + std::time::Duration::from_millis(350));
+        hover.due = Some(start);
+        assert!(!ui.tick(0.01).iter().any(|e| matches!(e, UiEffect::OpenDocument(_))));
+        let p = ui.documents.as_ref().unwrap();
+        assert_eq!(p.hover_text(), Some("Sample text"));
+        assert!(!p.browsing && p.preview.is_none());
+        ui.on_hover_leave();
+        assert!(ui.documents.as_ref().unwrap().hover.is_none());
+        ui.on_mouse_down(10., 10.);
+        assert!(ui.on_mouse_up(90., 10.).is_empty());
+        ui.on_mouse_down(10., 10.);
+        assert!(matches!(ui.on_mouse_up(10., 10.).as_slice(), [UiEffect::OpenDocument(_)]));
+        ui.widgets[0].action = WidgetAction::DocumentPin(0);
+        assert!(ui.on_mouse_down(10., 10.).0.is_empty());
+        assert!(ui.on_mouse_up(90., 10.).is_empty());
+        ui.on_mouse_down(10., 10.);
+        assert!(matches!(ui.on_mouse_up(10., 10.).as_slice(), [UiEffect::ToggleDocumentPin(_)]));
+        ui.on_mouse_down(10., 10.);
+        ui.documents.as_mut().unwrap().hits[0].path = "other.pdf".into();
+        assert!(ui.on_mouse_up(10., 10.).is_empty());
+    }
+
+    #[test]
     fn document_search_keyboard() {
         let hw = HardwareProfile {
             detected_refresh_hz: 60,
@@ -12033,6 +12162,12 @@ mod tests {
         ui.on_mouse_down(20., 15.);
         assert!(matches!(ui.on_mouse_up(20., 15.).as_slice(), [UiEffect::RefreshIndex]));
         assert!(ui.show_index_guide);
+        ui.index_refresh_at = Some(Instant::now());
+        ui.expanded = false;
+        assert!(!ui.tick(0.01).iter().any(|e| matches!(e, UiEffect::RefreshIndex)));
+        ui.expanded = true;
+        assert!(ui.tick(0.01).iter().any(|e| matches!(e, UiEffect::RefreshIndex)));
+        assert!(!ui.tick(0.01).iter().any(|e| matches!(e, UiEffect::RefreshIndex)));
         ui.widgets[0].action = WidgetAction::DocumentHelp(false);
         ui.on_mouse_down(20., 15.);
         assert!(matches!(ui.on_mouse_up(20., 15.).as_slice(), [UiEffect::DocumentHelp(false)]));

@@ -94,6 +94,10 @@ Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọ
 
 Mở **Tạo chỉ mục** để xem trạng thái Kensaku ngay trong tab Nhanh. Island cũng tìm CLI trong thư mục cài Kensaku của Windows và nhận tên bản tải về theo kiến trúc máy.
 
+Giữ chuột trên kết quả khoảng 350 ms để đọc trích đoạn có sẵn hoặc xem đường dẫn nếu chưa có trích đoạn. Di chuột không mở tệp hay thay đổi lựa chọn bàn phím. Bấm **Ghim** để lưu vào tab File. Tên khớp chính xác được ưu tiên, sau đó Island dùng số lần mở trong phiên và thứ tự gần đây để phân hạng các kết quả cùng mức khớp.
+
+Khi hướng dẫn **Tạo chỉ mục** đang hiển thị, Island kiểm tra lại số tệp mỗi 8 giây. Kensaku phụ trách quét và theo dõi thay đổi trong thư mục đã chọn. Bật theo dõi thư mục trong Kensaku nếu muốn tự cập nhật tệp mới.
+
 Nhấn **F10** để xem trích đoạn, ghim hoặc bỏ ghim tệp trong tab **File**, đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
 
 Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
