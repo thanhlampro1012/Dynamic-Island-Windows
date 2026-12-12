@@ -212,6 +212,7 @@ pub enum UiEffect {
     DocumentHelp(bool),
     DocumentLauncher,
     DocumentSetup,
+    RefreshIndex,
     PrewarmDocuments,
     SaveConfig,
     RepositionWindow,
@@ -219,6 +220,8 @@ pub enum UiEffect {
     CloseDocuments(bool),
     OpenDocument(std::path::PathBuf),
     DocumentMenu,
+    ToggleDocumentPin(std::path::PathBuf),
+    PreviewDocument(std::path::PathBuf),
     ForgetRecent(std::path::PathBuf),
     ClearRecent,
     ResetDocumentFilter,
@@ -385,6 +388,7 @@ pub struct UiState {
     // Interaction state
     pressed_quick_action: Option<(RectF, WidgetAction)>,
     show_index_guide: bool,
+    pub index_status: Option<String>,
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub active_slider: Option<(SliderId, RectF, f32, f32)>,
@@ -532,6 +536,7 @@ impl UiState {
             exp_lyr_intro: WrappedBlock::default(),
             pressed_quick_action: None,
             show_index_guide: false,
+            index_status: None,
             mouse_x: -100.0,
             mouse_y: -100.0,
             active_slider: None,
@@ -851,6 +856,19 @@ impl UiState {
                     format!("{} · {file}", tr("Chép đường dẫn", "Copy path")),
                     UiEffect::CopyDocument(h.path.clone()),
                 ));
+                let pinned = self.shelf_index(&h.path.to_string_lossy()).is_some();
+                let pin = if pinned {
+                    tr("Bỏ ghim", "Unpin from Shelf")
+                } else {
+                    tr("Ghim vào tab File", "Pin to Shelf")
+                };
+                items.push((format!("{pin} · {file}"), UiEffect::ToggleDocumentPin(h.path.clone())));
+                let preview = if p.preview.is_some() {
+                    tr("Đóng trích đoạn", "Close preview")
+                } else {
+                    tr("Xem trích đoạn", "Preview text")
+                };
+                items.push((format!("{preview} · {file}"), UiEffect::PreviewDocument(h.path.clone())));
                 if p.query.is_empty() {
                     items.push((
                         format!("{} · {file}", tr("Bỏ khỏi lịch sử", "Forget recent file")),
@@ -1146,7 +1164,7 @@ impl UiState {
             let alpha = if p.reduced {
                 1.0
             } else {
-                ((age - i as f32 * 0.025) / 0.1).clamp(0.0, 1.0)
+                ((age - (i - first) as f32 * 0.025) / 0.1).clamp(0.0, 1.0)
             } * fade;
             let ry = if p.reduced {
                 base_y
@@ -1569,6 +1587,29 @@ impl UiState {
         }
     }
 
+    fn shelf_index(&self, path: &str) -> Option<usize> {
+        self.config.pinned_files.iter().position(|p| p.eq_ignore_ascii_case(path))
+    }
+
+    fn pin_file(&mut self, path: &str) -> bool {
+        if self.shelf_index(path).is_some() {
+            return false;
+        }
+        self.config.pinned_files.insert(0, path.to_owned());
+        self.config.pinned_files.truncate(12);
+        true
+    }
+
+    pub fn toggle_document_pin(&mut self, path: &std::path::Path) {
+        let name = path.to_string_lossy();
+        if let Some(index) = self.shelf_index(&name) {
+            self.config.pinned_files.remove(index);
+        } else {
+            self.pin_file(&name);
+        }
+        self.dirty = true;
+    }
+
     pub fn on_files_dropped(&mut self, paths: Vec<String>) -> Vec<UiEffect> {
         let mut valid_count = 0usize;
         let mut changed = false;
@@ -1578,18 +1619,7 @@ impl UiState {
                 continue;
             }
             valid_count += 1;
-            let exists = self
-                .config
-                .pinned_files
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(trimmed));
-            if !exists {
-                self.config.pinned_files.insert(0, trimmed.to_string());
-                if self.config.pinned_files.len() > 12 {
-                    self.config.pinned_files.truncate(12);
-                }
-                changed = true;
-            }
+            changed |= self.pin_file(trimmed);
         }
         if valid_count == 0 {
             return Vec::new();
@@ -3229,6 +3259,10 @@ impl UiState {
                 let effect = match action {
                     WidgetAction::DocumentIndexGuide => {
                         self.show_index_guide = !self.show_index_guide;
+                        if self.show_index_guide {
+                            self.index_status = None;
+                            effects.push(UiEffect::RefreshIndex);
+                        }
                         self.dirty = true;
                         return effects;
                     }
@@ -6643,8 +6677,8 @@ impl UiState {
             let btn_h = 34.0;
             if guide {
                 for (line, text) in [
-                    label("1. Mở Kensaku và chọn thư mục chứa tài liệu.", "1. Open Kensaku and choose your documents folder."),
-                    label("2. Quét xong, bấm Kiểm tra rồi quay lại tìm tên tệp.", "2. Once scanned, check the index, then go back to search."),
+                    self.index_status.as_deref().unwrap_or(label("Đang kiểm tra chỉ mục…", "Checking index…")),
+                    label("Chọn thư mục trong Kensaku, quét xong bấm Kiểm tra.", "Choose a folder in Kensaku, then check after scanning."),
                 ].into_iter().enumerate() {
                     r.draw_text(text, search.x, btn_y + line as f32 * btn_h / 2.0,
                         panel_w - 20.0, btn_h / 2.0, family, 11.0 * fscale, 500,
@@ -11927,6 +11961,14 @@ mod tests {
                 snippet: None,
             });
         }
+        let path = std::path::Path::new(r"C:\sample.pdf");
+        assert!(ui.document_menu_items().iter().any(|(_, effect)| {
+            matches!(effect, UiEffect::PreviewDocument(p) if p == path)
+        }));
+        ui.toggle_document_pin(path);
+        assert_eq!(ui.config.pinned_files, [r"C:\sample.pdf"]);
+        ui.toggle_document_pin(path);
+        assert!(ui.config.pinned_files.is_empty());
         ui.move_document(1);
         ui.on_char(' ');
         assert!(ui.documents.as_ref().unwrap().preview.is_some());
@@ -11989,7 +12031,7 @@ mod tests {
         ui.on_mouse_up(110., 15.);
         assert!(!ui.show_index_guide);
         ui.on_mouse_down(20., 15.);
-        ui.on_mouse_up(20., 15.);
+        assert!(matches!(ui.on_mouse_up(20., 15.).as_slice(), [UiEffect::RefreshIndex]));
         assert!(ui.show_index_guide);
         ui.widgets[0].action = WidgetAction::DocumentHelp(false);
         ui.on_mouse_down(20., 15.);

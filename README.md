@@ -92,7 +92,9 @@ Nút **Kiểm tra** trong hướng dẫn (cũng có trong menu khay **Giới thi
 
 Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để xem trích đoạn, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
 
-Nhấn **F10** để đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
+Mở **Tạo chỉ mục** để xem trạng thái Kensaku ngay trong tab Nhanh. Island cũng tìm CLI trong thư mục cài Kensaku của Windows và nhận tên bản tải về theo kiến trúc máy.
+
+Nhấn **F10** để xem trích đoạn, ghim hoặc bỏ ghim tệp trong tab **File**, đọc truy vấn, đường dẫn đầy đủ và các thao tác cho tệp đang chọn. Có thể bỏ từng tệp khỏi lịch sử hoặc xóa lịch sử sau khi xác nhận. Với văn bản chọn hoặc OCR dài hơn 160 ký tự, Island báo phần đã lấy và cho phép sửa truy vấn.
 
 Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
 

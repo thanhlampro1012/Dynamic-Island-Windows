@@ -72,6 +72,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[cfg(target_pointer_width = "64")]
 use windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
 
+const WM_INDEX_STATUS: u32 = WM_APP + 16;
 const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
 const TIMER_DOCUMENT_IDLE: usize = 0x4456;
 const TIMER_DOCUMENT_OPEN: usize = 0x4455;
@@ -428,6 +429,7 @@ struct AppContext {
     /// PieWheel đang dùng clipboard tạm → bỏ qua `WM_CLIPBOARDUPDATE` tới mốc này.
     clip_quiet_until: Option<Instant>,
     document_session: Option<DocumentSession>,
+    index_status: Option<std::sync::mpsc::Receiver<String>>,
     warm_documents: Option<(crate::documents::Worker, u64)>,
     pending_surrogate: Option<u16>,
     pending_query: Option<(String, Option<String>, bool, Instant)>,
@@ -1164,6 +1166,31 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 let _ = config::save_config(&ctx.ui.config);
                 sync_documents(ctx);
             }
+            UiEffect::ToggleDocumentPin(path) => {
+                let previous = ctx.ui.config.pinned_files.clone();
+                ctx.ui.toggle_document_pin(&path);
+                if config::save_config(&ctx.ui.config).is_err() {
+                    ctx.ui.config.pinned_files = previous;
+                    if let Some(panel) = ctx.ui.documents.as_mut() {
+                        panel.error = if ctx.ui.config.language == "en" {
+                            "Could not save Shelf"
+                        } else {
+                            "Không lưu được tệp ghim"
+                        }.into();
+                    }
+                }
+            }
+            UiEffect::PreviewDocument(path) => {
+                if let Some(panel) = ctx.ui.documents.as_mut() {
+                    if panel.results_current(&ctx.ui.edit_buffer, &ctx.ui.config.document_filter)
+                        && panel.hits.get(panel.selected).is_some_and(|hit| hit.path == path)
+                    {
+                        panel.browsing = true;
+                        ctx.ui.on_char(' ');
+                        sync_documents(ctx);
+                    }
+                }
+            }
             UiEffect::ForgetRecent(path) => {
                 ctx.ui.config.recent_documents.retain(|v| v != &path);
                 let _ = config::save_config(&ctx.ui.config);
@@ -1231,6 +1258,7 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                 }
             }
             UiEffect::PrewarmDocuments => prewarm_documents(ctx),
+            UiEffect::RefreshIndex => check_document_index(ctx, false),
             UiEffect::DocumentSetup => unsafe {
                 let _ = PostMessageW(
                     ctx.hwnd,
@@ -1480,6 +1508,52 @@ fn place_document_panel(ctx: &mut AppContext) {
     ctx.dpi = dpi;
     ctx.ui.set_anchor(up, align);
     refresh_monitor_hz(ctx);
+}
+
+fn check_document_index(ctx: &mut AppContext, details: bool) {
+    use crate::documents::Setup;
+    let vi = ctx.ui.config.language != "en";
+    let cli = ctx.ui.config.document_cli.clone();
+    let ms = ctx.ui.config.document_timeout_ms;
+    let hwnd = ctx.hwnd.0 as isize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let report = move |setup: &Setup| {
+        let text = match setup {
+            Setup::Index(_, state) if state.files > 0 => {
+                if vi {
+                    format!("{} tệp · Quay lại để tìm tài liệu", state.files)
+                } else {
+                    format!("{} files · Go back to search", state.files)
+                }
+            }
+            Setup::Index(_, _) | Setup::MissingIndex(_) => {
+                if vi { "Chưa có tệp trong chỉ mục" } else { "No indexed files yet" }.to_owned()
+            }
+            Setup::MissingCli => {
+                if vi { "Thiếu CLI · Bấm Kiểm tra để chọn tệp" } else { "Missing CLI · Check index to select it" }.to_owned()
+            }
+            Setup::Error(_, _) => {
+                if vi { "Lỗi Kensaku · Bấm Kiểm tra để xem" } else { "Kensaku error · Check index for details" }.to_owned()
+            }
+        };
+        if tx.send(text).is_ok() {
+            unsafe {
+                let _ = PostMessageW(HWND(hwnd as *mut _), WM_INDEX_STATUS, WPARAM(0), LPARAM(0));
+            }
+        }
+    };
+    if details {
+        if !crate::document_setup::show(ctx.hwnd, vi, ms, cli, report) {
+            // Keep the receiver for the check already running on repeated clicks.
+            return;
+        }
+    } else {
+        std::thread::spawn(move || {
+            let timeout = std::time::Duration::from_millis(ms.clamp(100, 60000));
+            report(&crate::documents::check_setup(cli.as_deref(), timeout));
+        });
+    }
+    ctx.index_status = Some(rx);
 }
 
 fn document_worker(ctx: &AppContext) -> crate::documents::Worker {
@@ -2058,6 +2132,16 @@ unsafe extern "system" fn wnd_proc(
             });
             LRESULT(0)
         }
+        WM_INDEX_STATUS => {
+            with_ctx(|ctx| {
+                if let Some(text) = ctx.index_status.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                    ctx.index_status = None;
+                    ctx.ui.index_status = Some(text);
+                    ctx.ui.dirty = true;
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_DOCUMENTS => {
             with_ctx(sync_documents);
             LRESULT(0)
@@ -2613,15 +2697,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 crate::tray::CMD_DOCUMENT_SETUP => {
-                    if let Some((vi, ms, cli)) = with_ctx(|ctx| {
-                        (
-                            ctx.ui.config.language != "en",
-                            ctx.ui.config.document_timeout_ms,
-                            ctx.ui.config.document_cli.clone(),
-                        )
-                    }) {
-                        crate::document_setup::show(hwnd, vi, ms, cli);
-                    }
+                    with_ctx(|ctx| check_document_index(ctx, true));
                 }
                 crate::tray::CMD_CHOOSE_CLI => {
                     if let Some(path) = crate::document_setup::choose_cli(hwnd) {
@@ -3028,6 +3104,7 @@ pub fn run() {
             hidden_by_fullscreen: false,
             clip_quiet_until: None,
             document_session: None,
+            index_status: None,
             warm_documents: None,
             pending_surrogate: None,
             pending_query: None,

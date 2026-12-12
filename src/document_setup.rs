@@ -20,7 +20,9 @@ static CHECKING: AtomicBool = AtomicBool::new(false);
 
 pub fn choose_cli(owner: HWND) -> Option<PathBuf> {
     let mut buf = vec![0u16; 32768];
-    let filter: Vec<u16> = "Kensaku CLI\0kensaku-cli.exe\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = format!("Kensaku CLI\0{}\0\0", documents::CLI_NAMES.join(";"))
+        .encode_utf16()
+        .collect();
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
@@ -38,7 +40,7 @@ pub fn choose_cli(owner: HWND) -> Option<PathBuf> {
     ));
     (path.is_file()
         && path.is_absolute()
-        && path.file_name()?.eq_ignore_ascii_case("kensaku-cli.exe"))
+        && documents::CLI_NAMES.iter().any(|name| path.file_name().is_some_and(|file| file.eq_ignore_ascii_case(name))))
     .then_some(path)
 }
 
@@ -53,9 +55,15 @@ pub fn save_error(owner: HWND, vi: bool) {
     }
 }
 
-pub fn show(owner: HWND, vi: bool, ms: u64, cli: Option<PathBuf>) {
+pub fn show(
+    owner: HWND,
+    vi: bool,
+    ms: u64,
+    cli: Option<PathBuf>,
+    report: impl FnOnce(&Setup) + Send + 'static,
+) -> bool {
     if CHECKING.swap(true, Ordering::AcqRel) {
-        return;
+        return false;
     }
     let owner = owner.0 as isize;
     std::thread::spawn(move || {
@@ -70,6 +78,7 @@ pub fn show(owner: HWND, vi: bool, ms: u64, cli: Option<PathBuf>) {
         let exe = std::env::current_exe().unwrap_or_default();
         let setup =
             documents::check_setup(cli.as_deref(), Duration::from_millis(ms.clamp(100, 60000)));
+        report(&setup);
         let (details, buttons) = match &setup {
             Setup::MissingCli => (
                 tr(
@@ -161,4 +170,5 @@ pub fn show(owner: HWND, vi: bool, ms: u64, cli: Option<PathBuf>) {
             _ => {}
         }
     });
+    true
 }

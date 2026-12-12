@@ -324,25 +324,36 @@ impl Drop for Client {
     }
 }
 
+pub const CLI_NAMES: [&str; 2] = [
+    "kensaku-cli.exe",
+    if cfg!(target_arch = "aarch64") {
+        "kensaku-cli-windows-aarch64.exe"
+    } else {
+        "kensaku-cli-windows-x86_64.exe"
+    },
+];
+
+fn install_dirs() -> impl Iterator<Item = PathBuf> {
+    let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    [
+        local.as_ref().map(|p| p.join("Programs").join("Kensaku")),
+        local.map(|p| p.join("Kensaku")),
+        env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("Kensaku")),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|dir| dir.is_absolute())
+}
+
 fn cli_path(configured: Option<&Path>) -> Option<PathBuf> {
-    configured
-        .map(Path::to_owned)
-        .filter(|p| p.is_absolute() && p.is_file())
-        .or_else(|| {
-            env::var_os("KENSAKU_CLI")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.is_file())
-        })
-        .or_else(|| {
-            Some(env::current_exe().ok()?.with_file_name("kensaku-cli.exe")).filter(|p| p.is_file())
-        })
-        .or_else(|| {
-            env::split_paths(&env::var_os("PATH")?)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join("kensaku-cli.exe"))
-                .find(|p| p.is_file())
-        })
-        .filter(|p| p.is_absolute())
+    let explicit = configured.map(Path::to_owned).into_iter()
+        .chain(env::var_os("KENSAKU_CLI").map(PathBuf::from));
+    let adjacent = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_owned));
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = adjacent.into_iter().chain(env::split_paths(&path)).chain(install_dirs());
+    explicit.chain(dirs.filter(|dir| dir.is_absolute()).flat_map(|dir| {
+        CLI_NAMES.map(|name| dir.join(name))
+    })).find(|p| p.is_absolute() && p.is_file())
 }
 
 #[derive(Deserialize)]
@@ -374,8 +385,9 @@ pub fn check_setup(configured: Option<&Path>, timeout: Duration) -> Setup {
 pub fn open_kensaku(configured: Option<&Path>) -> bool {
     cli_path(configured)
         .map(|p| p.with_file_name("kensaku.exe"))
-        .filter(|p| p.is_file())
-        .is_some_and(|p| std::process::Command::new(p).spawn().is_ok())
+        .into_iter()
+        .chain(install_dirs().map(|dir| dir.join("kensaku.exe")))
+        .any(|p| p.is_file() && Command::new(p).spawn().is_ok())
 }
 impl Client {
     fn open(timeout: Duration, path: &Path) -> Result<Self, String> {
