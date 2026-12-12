@@ -58,7 +58,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
     ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MENUPOPUPEND, GWLP_HWNDPARENT, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST, IDC_ARROW,
-    MSG, MWMO_INPUTAVAILABLE, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN,
+    MSG, MWMO_INPUTAVAILABLE, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMECRITICAL, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
     SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
@@ -651,6 +652,24 @@ fn position_window(hwnd: HWND, cfg: &AppConfig, fallback_dpi: f32) -> (u32, u32,
         get_primary_monitor_info(fallback_dpi)
     };
 
+    let (expand_up, anchor_align, rect) = panel_bounds(cfg, mon, work, mon_dpi);
+    let phys_w = rect.right - rect.left;
+    let phys_h = rect.bottom - rect.top;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            rect.left,
+            rect.top,
+            phys_w,
+            phys_h,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+        );
+    }
+    (phys_w as u32, phys_h as u32, expand_up, anchor_align, rect, mon_dpi)
+}
+
+fn panel_bounds(cfg: &AppConfig, mon: RECT, work: RECT, mon_dpi: f32) -> (bool, u8, RECT) {
     let scale = (mon_dpi / 96.0).max(1.0);
     let phys_w = (CANVAS_W * scale).round() as i32;
     let phys_h = (CANVAS_H * scale).round() as i32;
@@ -718,24 +737,13 @@ fn position_window(hwnd: HWND, cfg: &AppConfig, fallback_dpi: f32) -> (u32, u32,
 
     let (final_x, final_y) = clamp_window_to_monitor(final_x, final_y, phys_w, phys_h, mon);
 
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            final_x,
-            final_y,
-            phys_w,
-            phys_h,
-            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
-        );
-    }
     let rect = RECT {
         left: final_x,
         top: final_y,
         right: final_x + phys_w,
         bottom: final_y + phys_h,
     };
-    (phys_w as u32, phys_h as u32, expand_up, anchor_align, rect, mon_dpi)
+    (expand_up, anchor_align, rect)
 }
 
 /// Finalizes a free-drag drop across any connected monitor (including negative virtual coordinates,
@@ -1509,6 +1517,16 @@ fn place_document_panel(ctx: &mut AppContext) {
     ctx.dpi = dpi;
     ctx.ui.set_anchor(up, align);
     refresh_monitor_hz(ctx);
+}
+
+fn refresh_panel_display(ctx: &mut AppContext) {
+    // A drag computes its own target monitor and DPI on release.
+    if !ctx.drag.armed && !ctx.drag.active {
+        extend_dwm_glass_frame(ctx.hwnd);
+        place_document_panel(ctx);
+    }
+    ctx.ui.dirty = true;
+    sync_timers(ctx);
 }
 
 fn check_document_index(ctx: &mut AppContext, details: bool) {
@@ -2432,7 +2450,21 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
-            if wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
+            let resumed = matches!(wparam.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMECRITICAL);
+            if resumed {
+                with_ctx(|ctx| {
+                    // Re-align the minute boundary after sleep without creating another timer.
+                    if ctx.clock_timer_on {
+                        let _ = KillTimer(ctx.hwnd, TIMER_CLOCK_ID);
+                        ctx.clock_timer_on = false;
+                    }
+                    refresh_panel_display(ctx);
+                    if ctx.ui.wants_live_sys_stats() {
+                        ctx.sys_ctrl.trigger_refresh();
+                    }
+                });
+            }
+            if resumed || wparam.0 == PBT_APMPOWERSTATUSCHANGE as usize {
                 with_ctx(|ctx| {
                     if ctx.ui.config.show_battery {
                         let (has_battery, battery_percent, is_charging) = system::read_power();
@@ -2788,39 +2820,17 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            with_ctx(|ctx| {
-                if !ctx.drag.active {
-                    extend_dwm_glass_frame(ctx.hwnd);
-                    let (_, _, expand_up, align, rect, actual_dpi) =
-                        position_for_panel(ctx, ctx.dpi);
-                    ctx.dpi = actual_dpi;
-                    ctx.win_rect = rect;
-                    ctx.ui.set_anchor(expand_up, align);
-                    ctx.ui.dirty = true;
-                    refresh_monitor_hz(ctx);
-                    sync_timers(ctx);
-                }
-            });
+            with_ctx(refresh_panel_display);
             LRESULT(0)
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as f32;
             if new_dpi >= 72.0 {
                 with_ctx(|ctx| {
-                    if ctx.drag.armed || ctx.drag.active {
-                        // Never teleport or ping-pong DPI mid-drag; finalize_drag_drop applies target DPI on drop
-                        return;
+                    if !ctx.drag.armed && !ctx.drag.active {
+                        ctx.dpi = new_dpi;
+                        refresh_panel_display(ctx);
                     }
-                    extend_dwm_glass_frame(ctx.hwnd);
-                    ctx.dpi = new_dpi;
-                    let (_, _, expand_up, align, rect, actual_dpi) =
-                        position_for_panel(ctx, new_dpi);
-                    ctx.dpi = actual_dpi;
-                    ctx.win_rect = rect;
-                    ctx.ui.set_anchor(expand_up, align);
-                    ctx.ui.dirty = true;
-                    refresh_monitor_hz(ctx);
-                    sync_timers(ctx);
                 });
             }
             LRESULT(0)
@@ -2854,7 +2864,7 @@ unsafe extern "system" fn wnd_proc(
                 if ctx.wm_taskbar_created != 0 && msg == ctx.wm_taskbar_created {
                     ctx.taskbar_owner = HWND::default();
                     ctx.tray.re_add();
-                    sync_timers(ctx);
+                    refresh_panel_display(ctx);
                     true
                 } else {
                     false
@@ -3388,6 +3398,44 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_and_hit_testing_follow_mixed_monitor_dpi() {
+        let mut cfg = AppConfig::default();
+        for (left, top, dpi) in [(-1920, 0, 120.0), (0, -1080, 144.0), (0, 0, 96.0)] {
+            let mon = RECT {
+                left,
+                top,
+                right: left + 1920,
+                bottom: top + 1080,
+            };
+            let work = RECT { bottom: mon.bottom - 60, ..mon };
+            cfg.dock_position = "top-center".into();
+            let (up, align, r) = panel_bounds(&cfg, mon, work, dpi);
+            assert!(!up);
+            assert_eq!(align, 1);
+            assert_eq!(r.top, top);
+            assert_eq!(r.left + r.right, left * 2 + 1920);
+            assert_eq!(r.right - r.left, (CANVAS_W * dpi / 96.0).round() as i32);
+            let px = (80.0 * dpi / 96.0) as isize;
+            assert_eq!(mouse_xy(LPARAM(px | (px << 16)), dpi), (80.0, 80.0));
+
+            cfg.dock_position = "custom".into();
+            cfg.custom_screen_x = Some(mon.right - 12);
+            cfg.custom_screen_y = Some(mon.bottom - 12);
+            let (up, align, r) = panel_bounds(&cfg, mon, work, dpi);
+            assert!(up);
+            assert_eq!(align, 2);
+            assert!(r.left >= left && r.top >= top);
+            assert!(r.right <= mon.right && r.bottom <= mon.bottom);
+
+            // Moving back to primary must clamp an anchor left on a disconnected monitor.
+            let primary = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            let (_, _, restored) = panel_bounds(&cfg, primary, primary, 96.0);
+            assert!(restored.left >= 0 && restored.top >= 0);
+            assert!(restored.right <= primary.right && restored.bottom <= primary.bottom);
+        }
+    }
 
     #[test]
     fn clamp_window_keeps_canvas_strictly_inside_target_monitor_in_triple_display() {

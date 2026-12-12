@@ -1840,6 +1840,27 @@ fn candidate_derivative_penalty(item_title: &str, raw_title: &str) -> f64 {
     }
 }
 
+// SMTC can report the album version while YouTube labels the same video as an MV.
+fn matches_versioned_mv(item_title: &str, expected: &str) -> bool {
+    let Some((base, version)) = expected.trim().rsplit_once('(') else {
+        return false;
+    };
+    if !version.ends_with(')')
+        || !matches!(
+            norm_words(version).as_str(),
+            "piano version" | "acoustic version" | "album version"
+        )
+    {
+        return false;
+    }
+    let base = norm_words(base);
+    if base.split_whitespace().count() < 2 || !title_looks_like_mv(item_title) {
+        return false;
+    }
+    let title = item_title.split(['|', '[', '(']).next().unwrap_or_default();
+    norm_words(title) == base
+}
+
 fn pick_best_yt_video_candidate(
     cands: &[(String, String, f64)],
     raw_title: &str,
@@ -1855,10 +1876,15 @@ fn pick_best_yt_video_candidate(
         }
         let title_ok = track_title_matches(item_title, clean_title, clean_artist)
             || track_title_matches(item_title, raw_title, clean_artist);
-        if !title_ok {
+        let penalty = candidate_derivative_penalty(item_title, raw_title);
+        let score = if title_ok {
+            diff + penalty
+        } else if diff <= 1.0 && penalty == 0.0 && matches_versioned_mv(item_title, clean_title) {
+            // Prefer any direct, non-derivative match within the normal four-second window.
+            diff + 5.0
+        } else {
             continue;
-        }
-        let score = diff + candidate_derivative_penalty(item_title, raw_title);
+        };
         if best.is_none_or(|b| score < b.1) {
             best = Some((vid.as_str(), score));
         }
@@ -3517,6 +3543,38 @@ mod tests {
     }
 
     #[test]
+    fn versioned_mv_requires_matching_title_duration_and_original_recording() {
+        let raw = "Đoạn Kết Mới (Piano Version)";
+        let (title, artist) = clean_track_query(raw, "Hoàng Dũng");
+        let pick = |name: &str, seconds| {
+            pick_best_yt_video_candidate(
+                &[("I-Y4kN5LXy8".into(), name.into(), seconds)],
+                raw,
+                &title,
+                &artist,
+                361.0,
+            )
+        };
+        let mv = "ĐOẠN KẾT MỚI | OFFICIAL MV | EP 'YÊN' - 3/3";
+        assert!(pick(mv, 361.0).is_some());
+        assert!(pick(mv, 358.0).is_none());
+        assert!(pick("ĐOẠN KẾT MỚI | OFFICIAL MV | COVER", 361.0).is_none());
+        assert!(pick("ĐOẠN KẾT KHÁC | OFFICIAL MV", 361.0).is_none());
+        assert!(!matches_versioned_mv(mv, "Đoạn Kết Mới (Remix)"));
+
+        // An actual title match must outrank the inferred version, in either order.
+        let mut choices = [
+            ("official_mv".into(), mv.into(), 361.0),
+            ("album_track".into(), raw.into(), 363.0),
+        ];
+        for _ in 0..2 {
+            let id = pick_best_yt_video_candidate(&choices, raw, &title, &artist, 361.0);
+            assert_eq!(id.as_deref(), Some("album_track"));
+            choices.reverse();
+        }
+    }
+
+    #[test]
     fn test_collect_yt_web_video_candidates_and_pick_best() {
         let sample = serde_json::json!({
             "contents": {
@@ -3571,7 +3629,7 @@ mod tests {
             pick_best_yt_video_candidate(
                 &cands,
                 "Đoạn Kết Mới (Piano Version)",
-                "Đoạn Kết Mới",
+                "Đoạn Kết Mới (Piano Version)",
                 "Hoàng Dũng",
                 361.0
             )
