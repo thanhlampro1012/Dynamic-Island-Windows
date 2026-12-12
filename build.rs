@@ -39,14 +39,8 @@ fn main() {
         return;
     }
 
-    let Some(rc_exe) = find_rc_exe() else {
-        println!("cargo:warning=rc.exe not found; skipping .exe icon resource embed");
-        return;
-    };
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let rc_file = out_dir.join("app_icon.rc");
-    let res_file = out_dir.join("app_icon.res");
 
     let escaped = icon_path.to_string_lossy().replace('\\', "\\\\");
     let rc_content = format!("1 ICON \"{escaped}\"\n");
@@ -54,13 +48,31 @@ fn main() {
         return;
     }
 
-    let status = Command::new(&rc_exe)
-        .args(["/nologo", "/fo"])
-        .arg(&res_file)
-        .arg(&rc_file)
-        .status();
+    let (status, res_file) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        let file = out_dir.join("app_icon.o");
+        let status = Command::new("windres.exe")
+            .args(["-O", "coff", "-i"])
+            .arg(&rc_file)
+            .arg("-o")
+            .arg(&file)
+            .status();
+        (status, file)
+    } else if let Some(rc) = find_rc_exe() {
+        let file = out_dir.join("app_icon.res");
+        let status = Command::new(rc)
+            .args(["/nologo", "/fo"])
+            .arg(&file)
+            .arg(&rc_file)
+            .status();
+        (status, file)
+    } else {
+        println!("cargo:warning=rc.exe not found; skipping .exe icon resource embed");
+        return;
+    };
 
     if matches!(status, Ok(s) if s.success()) && res_file.is_file() {
         println!("cargo:rustc-link-arg-bins={}", res_file.display());
+    } else {
+        println!("cargo:warning=Failed to compile the Windows icon resource");
     }
 }

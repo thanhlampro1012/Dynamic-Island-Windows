@@ -2,6 +2,13 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.0 (2026-12-12)
+
+- Tab Nhanh hướng dẫn tạo chỉ mục, tự kiểm tra Kensaku và hiển thị số tệp đã lập chỉ mục.
+- Island nhận diện thêm tên CLI theo kiến trúc máy và thư mục cài đặt Kensaku trên Windows.
+- Nhấn F10 để xem trích đoạn hoặc ghim và bỏ ghim tài liệu trong tab File.
+- Cải thiện thao tác mở lại bảng tìm kiếm sau khi hủy kéo tệp bằng Escape.
+
 ## v1.8.0 (2026-12-12)
 
 - Tìm tài liệu từ PieWheel, tab Nhanh hoặc menu khay. Bảng kết quả hỗ trợ bộ lọc, lịch sử mở, trích đoạn, kéo tệp, mở thư mục và chép đường dẫn.
