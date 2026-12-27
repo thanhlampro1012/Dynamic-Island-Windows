@@ -61,6 +61,37 @@ fn main() {
         .status();
 
     if matches!(status, Ok(s) if s.success()) && res_file.is_file() {
-        println!("cargo:rustc-link-arg-bins={}", res_file.display());
+        // link.exe reads .res directly. MinGW needs a COFF object.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+            let obj = out_dir.join("app_icon.o");
+            let machine = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+                Ok("x86") => "X86",
+                Ok("aarch64") => "ARM64",
+                _ => "X64",
+            };
+            let cvtres = PathBuf::from(env::var_os("SystemRoot").unwrap_or_default())
+                .join(r"Microsoft.NET\Framework64\v4.0.30319\cvtres.exe");
+            let converted = Command::new(cvtres)
+                .arg("/NOLOGO")
+                .arg(format!("/MACHINE:{machine}"))
+                .arg(format!("/OUT:{}", obj.display()))
+                .arg(&res_file)
+                .status()
+                .is_ok_and(|s| s.success())
+                || Command::new("windres")
+                    .args(["-J", "res", "-O", "coff", "-i"])
+                    .arg(&res_file)
+                    .arg("-o")
+                    .arg(&obj)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if converted && obj.is_file() {
+                println!("cargo:rustc-link-arg-bins={}", obj.display());
+            } else {
+                println!("cargo:warning=Cannot convert icon to COFF, skipping GNU icon resource");
+            }
+        } else {
+            println!("cargo:rustc-link-arg-bins={}", res_file.display());
+        }
     }
 }

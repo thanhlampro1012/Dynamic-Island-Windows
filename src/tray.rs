@@ -9,40 +9,40 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
     GetWindowLongW, LoadIconW, LoadImageW, PostMessageW, SetForegroundWindow, SetWindowLongW,
-    TrackPopupMenu, GWL_EXSTYLE, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL, WS_EX_NOACTIVATE,
+    TrackPopupMenu, GWL_EXSTYLE, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL, WS_EX_NOACTIVATE,
 };
 
-pub const CMD_TOGGLE_VISIBLE: u32 = 1001;
-pub const CMD_OPEN_STUDIO: u32 = 1002;
-pub const CMD_DOCUMENT_SEARCH: u32 = 1007;
-pub const CMD_QUIT: u32 = 1004;
-pub const CMD_QUICK_CAPTURE: u32 = 1005;
-/// Không có trong menu: chỉ PieWheel gọi qua `WM_COPYDATA` (người dùng bấm chấm mic trên Island).
-pub const CMD_MIC_MUTE: u32 = 1006;
+pub const CMD_DOCUMENT_SEARCH: u32 = 1001;
+pub const CMD_QUICK_CAPTURE: u32 = 1002;
+pub const CMD_OPEN_NOTES: u32 = 1003;
+pub const CMD_TOGGLE_STARTUP: u32 = 1004;
+pub const CMD_QUIT: u32 = 1005;
+pub const CMD_TOGGLE_HIDE_TASKBAR: u32 = 1006;
+pub const CMD_CLEAR_NOTIFS: u32 = 1007;
 
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Shows the system tray context menu OUTSIDE any `APP_CTX` RefCell borrow and returns the
-/// selected command ID (`0` if dismissed).
-///
-/// Temporarily strips `WS_EX_NOACTIVATE` before `SetForegroundWindow(hwnd)` so Windows 11's
-/// System Tray Overflow XAML flyout never steals focus back and cancels `TrackPopupMenu`.
-pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
+pub fn show_context_menu(
+    hwnd: HWND,
+    lang: Lang,
+    start_with_windows: bool,
+    hide_with_taskbar: bool,
+    has_unread: bool,
+    anchor: Option<POINT>,
+) -> u32 {
     if MENU_OPEN.swap(true, Ordering::AcqRel) {
         return 0;
     }
     let s = i18n::tr(lang);
     let to_w = |txt: &str| -> Vec<u16> { txt.encode_utf16().chain(std::iter::once(0)).collect() };
-    let w_toggle = to_w(s.tray_toggle);
-    let w_studio = to_w(s.tray_studio);
-    let w_capture = to_w(s.quick_capture_title);
-    let w_search = to_w(if matches!(lang, Lang::En) {
-        "Find documents"
-    } else {
-        "Tìm tài liệu"
-    });
+    let w_search = to_w(s.tray_find_docs);
+    let w_note = to_w(s.tray_quick_note);
+    let w_open_notes = to_w(s.tray_open_notes);
+    let w_hide_tb = to_w(s.tray_hide_with_taskbar);
+    let w_clear_notifs = to_w(s.tray_clear_notifs);
+    let w_startup = to_w(s.tray_startup);
     let w_quit = to_w(s.tray_quit);
     let mut selected_cmd: u32 = 0;
     unsafe {
@@ -50,26 +50,52 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
-                CMD_TOGGLE_VISIBLE as usize,
-                PCWSTR(w_toggle.as_ptr()),
+                CMD_DOCUMENT_SEARCH as usize,
+                PCWSTR(w_search.as_ptr()),
             );
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
                 CMD_QUICK_CAPTURE as usize,
-                PCWSTR(w_capture.as_ptr()),
+                PCWSTR(w_note.as_ptr()),
             );
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,
-                CMD_OPEN_STUDIO as usize,
-                PCWSTR(w_studio.as_ptr()),
+                CMD_OPEN_NOTES as usize,
+                PCWSTR(w_open_notes.as_ptr()),
             );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let hide_tb_flags = if hide_with_taskbar {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
             let _ = AppendMenuW(
                 menu,
-                MF_STRING,
-                CMD_DOCUMENT_SEARCH as usize,
-                PCWSTR(w_search.as_ptr()),
+                hide_tb_flags,
+                CMD_TOGGLE_HIDE_TASKBAR as usize,
+                PCWSTR(w_hide_tb.as_ptr()),
+            );
+            if has_unread {
+                let _ = AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    CMD_CLEAR_NOTIFS as usize,
+                    PCWSTR(w_clear_notifs.as_ptr()),
+                );
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let startup_flags = if start_with_windows {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            let _ = AppendMenuW(
+                menu,
+                startup_flags,
+                CMD_TOGGLE_STARTUP as usize,
+                PCWSTR(w_startup.as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT as usize, PCWSTR(w_quit.as_ptr()));
@@ -104,7 +130,6 @@ pub fn show_context_menu(hwnd: HWND, lang: Lang, anchor: Option<POINT>) -> u32 {
                 let cur_ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
                 let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, cur_ex | (WS_EX_NOACTIVATE.0 as i32));
             }
-            // Microsoft KB135788: force task switch / clean dismiss on next tray interaction
             let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
         }
@@ -121,14 +146,11 @@ pub struct TrayIcon {
     added: bool,
 }
 
-/// Loads the tray icon directly from Win32 PE resource ID 1 (embedded by build.rs),
-/// eliminating a duplicate 74 KB `include_bytes!("../icons/icon.ico")` copy in the binary!
 fn load_resource_icon() -> (HICON, bool) {
     unsafe {
         if let Ok(hinst) = GetModuleHandleW(None) {
             let cx = GetSystemMetrics(SM_CXSMICON).max(16);
             let cy = GetSystemMetrics(SM_CYSMICON).max(16);
-            // MAKEINTRESOURCEW(1) intentionally passes integer resource ID 1 as a PCWSTR pointer
             #[allow(clippy::manual_dangling_ptr)]
             if let Ok(handle) = LoadImageW(
                 hinst,
@@ -173,7 +195,7 @@ impl TrayIcon {
             hIcon: self.hicon,
             ..Default::default()
         };
-        let tip = "Rustamic";
+        let tip = "Dynamic Island (PieWheel)";
         for (i, ch) in tip.encode_utf16().take(127).enumerate() {
             nid.szTip[i] = ch;
         }

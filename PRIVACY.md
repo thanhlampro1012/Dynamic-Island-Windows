@@ -1,42 +1,34 @@
-# Privacy Policy: Rustamic (Dynamic Rust)
+# Privacy Policy: DynamicRust (Rustamic)
 
-_Last updated: December 7, 2026_
+_Last updated: December 27, 2026_
 
-Rustamic ("the app") is a Windows desktop utility that shows a Dynamic Island–style overlay with media playback, optional live synced lyrics, volume, clock and system information.
+DynamicRust (packaged as **Rustamic**) is a 100% offline Windows desktop utility providing a Liquid Glass notification center, local Kensaku document search, and quick markdown note capture.
 
 ## Data collection
-**The app does not collect, store, sell or share any personal data.**
+**The app does not collect, transmit, sell, or share any personal data.**
 
-- No account, sign-in or registration.
-- No analytics, telemetry, advertising or crash-reporting SDKs.
-- No cookies, device identifiers, or tracking headers.
+- 100% offline: no network requests, no telemetry, no analytics, no accounts, and no crash-reporting SDKs.
 
-## Optional Live Synced Lyrics lookup
-When **Live Synced Lyrics** is enabled (you can turn it off at any time in **Rustamic Studio → Island Behavior** for 100% offline operation), the app sends read-only HTTPS requests to public lyrics databases ([LRCLIB](https://lrclib.net) and NetEase Cloud Music fallback) containing **only** the currently playing track's title, artist, album name, and duration so it can display time-synced lyrics. For YouTube / YouTube Music Official MVs, the app also performs a privacy-preserving k-anonymity lookup against [SponsorBlock](https://sponsor.ajay.app) sending **only** the first 4 hex characters of the SHA-256 hash of the video ID so non-music MV intros stay in sync. No personal data, user identifiers, cookies, or browsing history are sent, and cached lyric files are stored only locally inside the app's own cache folder. Live Synced Lyrics is disabled for Apple Music.
-
-## Information processed locally
-To provide its features, the app reads the following on your device only. None of it ever leaves your computer:
+## Information processed locally (in memory only)
+To provide its features, the app accesses the following strictly on your computer:
 
 | Information | Purpose |
 |---|---|
-| Currently playing media (title, artist, album art, playback position) via Windows Media Session (SMTC) | Show the "Now Playing" view and control playback |
-| System volume level, mute state, and active audio output device names (CoreAudio) | Volume HUD, volume slider, and 1-click speaker/headphone output switching |
-| Windows Toast notifications & unread social browser tab titles (Instagram, Facebook, Threads, Messenger, Zalo) | Show temporary Dynamic Island notification banners (kept in memory only while displayed, never saved or logged) |
-| Camera & Microphone active status flags (`CapabilityAccessManager` / WASAPI capture session state) | Show optional green/orange privacy dots (the app **never** accesses camera video or microphone audio) |
-| Foreground window bounds (same monitor) | Optional Fullscreen Auto-Hide during fullscreen games & videos |
-| CPU / RAM usage, battery status, display refresh rate | Optional telemetry shown inside the Island |
-| Visible browser window titles (only when no media session exists) | Fall back to detecting a playing YouTube tab |
+| Windows Action Center toast notifications (`UserNotificationListener`) & local IPC notifications (`WM_COPYDATA`) from AI hooks / PieWheel | Display Liquid Glass notification popups, taskbar unread badges, and hover popovers. Kept in RAM only while running; never uploaded. |
+| Running window titles, executable paths, foreground window, keyboard focus and app icons | Render icons and check the destination before entering text. Quick Reply uses Windows keyboard input. It cannot confirm delivery to the recipient. |
+| Quick Reply drafts | If input fails, reopening Reply on the same notification can recover the text from memory. Drafts are never saved to disk and are lost on exit. |
+| Foreground window bounds (same monitor) & Taskbar geometry (`Shell_TrayWnd`) | Fullscreen Auto-Hide and 1:1 Auto-Hide Taskbar alignment. |
+| Local document search results from Kensaku CLI (stdio MCP) | Display results and snippets. The active MCP session keeps the last matched accented phrase, filter and up to three file paths with modification times in memory. It rechecks snippets if the same phrase is typed without accents. |
+| Optional runtime measurement script | A local CSV contains timestamps, process ID, visibility, CPU, memory, handles, threads and responsiveness. The script exits after the selected duration or when that app process exits. |
 
-This information is held in memory only while the app runs and is discarded when it closes.
-
-## Local settings
-Your preferences (theme, size, font, etc.) are saved in a local `config.json` file inside the app's own data folder. You can delete it at any time by uninstalling the app or using **Reset All Settings**.
+## Local files & Windows Registry settings
+- **Configuration (`%APPDATA%\DynamicRust\config.json`)**: stores user preferences (UI scale, font, `notesPath`, up to 5 recent document paths in `recentDocuments`, and `bannerBackup`). If `config.json` becomes corrupted, the app preserves it as `config.json.corrupt.bak` without overwriting your original file.
+- **Quick Notes (`%USERPROFILE%\Documents\DynamicIsland_Notes.md` or custom `notesPath`)**: local Markdown file where your Quick Note entries are appended.
+- **Windows Notification Banner suppression (`HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\<AUMID>\ShowBanner`)**: when `notifyHideWindowsBanners` is enabled, the app temporarily sets `ShowBanner = 0` for apps whose notifications it handles to avoid duplicate Windows banners, backs up original values in `bannerBackup`, and restores them on exit, Windows shutdown (`WM_ENDSESSION`), or when `notifyHideWindowsBanners` is turned off.
+- **Optional external AI agent hook logs**: if you use local hooks (such as `~/.gemini/config/hooks/ai_notify.py`), note that the hook script maintains a small rotated local debug log (`last_run.log`) outside DynamicRust.
 
 ## Children
 The app does not knowingly collect any information from anyone, including children under 13.
-
-## Changes
-If this policy changes, the updated version will be published at this same address.
 
 ## Contact
 Questions: open an issue at https://github.com/AndrewQng/DynamicRust/issues

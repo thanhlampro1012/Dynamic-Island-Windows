@@ -2,6 +2,14 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.8.1 (2026-12-27)
+
+- Giảm số lần kiểm tra taskbar khi chuột ở xa. Làm mới vị trí và tần số màn hình sau Sleep/Wake, đổi DPI và khi Explorer khởi động lại. Thử tạo lại renderer nếu GPU mất kết nối lúc giao diện đứng yên.
+- Khắc phục popup kẹt khi rê thẳng sang icon. Giữ ID tin cũ khi Windows chỉ trả một phần danh sách và thử đọc lại tin chưa có nội dung.
+- Reply kiểm tra kỹ hơn tên app và người nhận, giữ nguyên cặp UTF-16 của emoji khi nhập.
+- Tìm kiếm giữ tối đa ba kết quả đã xác minh khi nhập lại cụm từ không dấu với cùng bộ lọc trong phiên Kensaku.
+- Bổ sung script đo độ ổn định và test hồi quy. Giữ nguyên kích thước popup, icon và màu kính theo app.
+
 ## v1.8.0 (2026-12-12)
 
 - Tìm tài liệu từ PieWheel, tab Nhanh hoặc menu khay. Bảng kết quả hỗ trợ bộ lọc, lịch sử mở, trích đoạn, kéo tệp, mở thư mục và chép đường dẫn.

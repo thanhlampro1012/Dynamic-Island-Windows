@@ -1,91 +1,80 @@
 <div align="center">
 
-<img src="icons/icon.png" alt="Dynamic Island Windows Logo" width="88" height="88" />
+<img src="icons/icon.png" alt="DynamicRust Logo" width="88" height="88" />
 
-# Dynamic Island Windows
+# DynamicRust (Rustamic)
 
-**Native Pure-Rust Dynamic Island cho Windows 10/11 — Giao diện GitHub Dark Dimmed**  
-*Global Mic Mute · Clipboard Nhanh & Mini Preview · Live Activity · Quick Toggles · Quick Capture · Live Synced Lyrics · VI / EN*
+**Trung tâm Thông báo Kính lỏng (Liquid Glass) + Tìm tài liệu Kensaku + Ghi chú nhanh — 100% Native Rust cho Windows 10/11**
 
 <p>
-  <a href="https://github.com/thanhlampro1012/Dynamic-Island-Windows/actions/workflows/ci.yml">
-    <img src="https://github.com/thanhlampro1012/Dynamic-Island-Windows/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI Status" height="28" />
-  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-ef4444?style=for-the-badge&logo=gnu&logoColor=white" alt="License GPL-3.0" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/Theme-GitHub%20Dark%20Dimmed-22272e?style=for-the-badge&logo=github&logoColor=cdd9e5" alt="GitHub Dark Dimmed" />
+  <img src="https://img.shields.io/badge/Renderer-Direct2D%20%2B%20DWM%20Liquid%20Glass-22272e?style=for-the-badge" alt="Direct2D Liquid Glass" />
 </p>
 
 </div>
 
 ---
 
-## Tính năng nổi bật
+## Tính năng hiện tại
 
-- **Giao diện GitHub Dark Dimmed mặc định**: Tông `#22272e` / `#2d333b`, viền `#444c56`, chữ `#cdd9e5`, điểm nhấn `#539bf5` (vẫn có thể đổi sang các preset `Liquid`, `Crystal`, `Frosted`, `Smoked` trong Cài đặt).
-- **1-chạm Tắt/Bật Mic toàn máy (Global Mic Mute)**: Click thẳng vào chấm cam/đỏ trên Island (hoặc chip *Tắt/bật mic* trên vòng phụ PieWheel) để mute/unmute mic tức thì khi họp Meet, Zoom, Discord.
-- **Clipboard nhanh & Ghim sẵn**: Tự động lưu 8 mục vừa copy + danh sách ghim cố định (không cần rời cửa sổ hay mở `Win+V`).
-- **Trợ lý Clipboard (Mini Preview)**: Khi copy mã màu HEX (`#539bf5`), biểu thức toán học (`(12+8)*3`), hoặc cụm tiếng Anh ngắn → Island hiện ngay swatch màu / kết quả / bản dịch EN→VI (click để copy kết quả).
-- **Live Activity nền**: Theo dõi tiến trình tải file trong thư mục `Downloads` (`.crdownload` / `.part` / `.tmp`) và đồng hồ đếm ngược tức thì ngay trên viên thuốc.
-- **Quick Toggles 1 chạm**: Hàng nút nhanh cho **Mic**, **Không làm phiền (DND)**, **Chụp màn hình vùng chọn**, **Bluetooth Settings**, và **Ghost Mode** (ẩn khỏi OBS/chia sẻ màn hình).
-- **Quick Capture & Hẹn giờ tức thì**: Mở từ menu khay (*Ghi chú nhanh & Hẹn giờ*), tab *Nhanh*, hoặc chip *Ghi chú nhanh* trên vòng phụ PieWheel để ghi nhanh 1 dòng vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` hoặc gõ `10m Họp nhóm` / `/t 90s` để đếm ngược ngay.
-- **Lõi điều khiển nhạc, Live Lyrics (LRCLIB + SponsorBlock), Đổi thiết bị âm thanh, Focus Timer, File Drop Shelf, CPU/RAM Monitor**: Giữ nguyên kiến trúc 100% Native Rust (Direct2D / DirectWrite / Windows.UI.Composition / WinRT SMTC / CoreAudio WASAPI).
+- **Trung tâm Thông báo Kính lỏng sát góc dưới-phải (`BottomRight`)**:
+  - Thu nhận tức thời thông báo từ các AI agent (**Antigravity**, **Claude Code**, **Codex** qua `WM_COPYDATA` IPC) và **25+ ứng dụng Windows/Web** (Zalo, Messenger, Gmail, Telegram, Discord, Slack, Teams, YouTube, GitHub, Windows Security…) qua WinRT `UserNotificationListener`.
+  - **Popup 380 × 46 DIP** ở tỉ lệ mặc định. Tên người gửi đứng trước tên app. Rê chuột để tạm dừng đếm ngược. Khi cần thêm chỗ, popup mở lên trên tới 63,5 DIP cho 2 dòng hoặc 81 DIP cho 3 dòng. Khung trả lời cao 86 DIP.
+  - **Khay thông báo trên Taskbar** có tối đa 3 nút tròn 30 DIP, cách nhau 6 DIP ở tỉ lệ mặc định. Logo từ app chiếm 80% đường kính đĩa. Badge cao 13 DIP. Khi rê chuột, icon phóng 8% trong 150 ms, trừ khi bật `reduceMotion`. Khay tự gom `+N` khi có nhiều app và ẩn hiện theo Taskbar. Rê hoặc bấm để mở danh sách, cuộn xem tin và kiểm tra số tin trên nút *Đọc hết*.
+  - **Trả lời nhanh (`↩`)** dùng `KEYEVENTF_UNICODE` và giữ nguyên Clipboard. `Enter` hoặc nút `Điền` mở app và điền nội dung. `Ctrl+Enter` yêu cầu tự nhấn Enter khi nhận diện được người nhận qua tiêu đề cửa sổ. Nếu đổi focus, thiếu ký tự hoặc không khớp đích, mở lại Reply trên cùng tin để lấy bản nháp. Kiểm tra ô đích trước khi thử lại vì Windows có thể đã nhận một phần chữ.
+  - **Tự động tắt banner trùng của Windows** (`notifyHideWindowsBanners`), sao lưu giá trị gốc vào `bannerBackup` trong `config.json` và khôi phục lại khi thoát app, tắt máy hoặc tắt tùy chọn.
+- **Tìm tài liệu nhanh qua Kensaku (`TopCenter`)**: kích hoạt qua PieWheel hoặc menu khay; hiển thị trích đoạn có tô sáng từ khóa, xem nhanh bằng `Space`, kéo-thả file trực tiếp sang Zalo/Chrome/Explorer, mở thư mục (`Ctrl+Enter`) hoặc chép đường dẫn (`Ctrl+C`).
+- **Ghi chú nhanh (`Quick Note`)**: lưu 1 dòng kèm dấu thời gian vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` (hoặc `notesPath` tùy chỉnh); giữ nguyên nội dung đang nhập và báo lỗi rõ nếu không ghi được file.
+- **Khi chạy nền**, app hẹn giải phóng renderer sau 20 giây ẩn liên tục hoặc 120 giây nếu còn tin chưa đọc. RAM có thể tăng lại khi mở taskbar. Mức thực tế phụ thuộc GPU, nội dung và hoạt động của Windows.
 
 ---
 
-## Kết hợp với PieWheel
+## Màu nền và chữ
 
-[PieWheel](https://github.com/thanhlampro1012/PieWheel-Windows) là radial menu cùng hệ sinh thái. Hai app chia việc để không trùng tính năng:
+Popup và danh sách thông báo phủ nhẹ màu của app lên nền kính xanh than và viền. Sắc màu rõ nhất gần logo rồi nhạt dần về bên phải. App chưa có màu riêng được gán màu ổn định theo tên. Với Segoe UI Variable Text mặc định, tên người gửi và nội dung cùng cỡ 13,5 DIP với độ đậm lần lượt là 600 và 400. Giờ gửi dùng 11 DIP / 500. Tăng `fontScale` để phóng chữ. Danh sách chừa thêm chiều cao theo từng dòng và cho phép cuộn xem các tin còn lại.
+
+Khi bộ màu, font và độ đậm trùng mặc định cũ, app chuyển sang `midnight`. Các thiết lập riêng như `notesPath` và `fontScale` vẫn được giữ. Thay đổi `fontWeight` để điều chỉnh độ đậm của nội dung tin nhắn.
+
+## Phối hợp cùng hệ sinh thái
 
 | Việc | App đảm nhận | Cách phối hợp |
 | :--- | :--- | :--- |
-| Thông báo kết quả (nộp bài, OCR, ghim ảnh…) | **Island** (HUD) | PieWheel gửi qua `WM_COPYDATA`; Island đang ẩn thì PieWheel tự hiện balloon ở khay. |
-| Tìm tài liệu | **Island + Kensaku** | PieWheel gửi `document_search` kèm truy vấn tối đa 160 ký tự và bộ lọc tùy chọn. Island trả 0 khi ẩn hoặc nhường màn hình cho ứng dụng toàn màn hình. |
-| Làm nóng chỉ mục | **Kensaku CLI** | PieWheel gửi `prewarm` khi mở vòng. Island giữ phiên MCP tối đa 60 giây sau khi đóng bảng. |
-| Chụp vùng màn hình | **PieWheel SnapLens** (OCR, QR, ghim ảnh, bóc bảng) | Nút *Chụp vùng* trên Island mở SnapLens; không có PieWheel thì mở Snipping Tool như cũ. |
-| Lịch sử clipboard & Mini Preview | **Island** | PieWheel báo Island tạm bỏ qua clipboard khi Text Tools copy/dán tạm → lịch sử không bị rác. |
-| Ghi chú nhanh, Tắt mic | **Island** | Vòng phụ cánh 6h của PieWheel có chip gọi sang Island (thay cho phím tắt toàn máy cũ). |
-| Theme, màu nhấn, font | **Island** (Studio) | PieWheel tự đọc `accentColor`, `fontFamily`, `fontScale`, `fontWeight`, `glassPreset` trong `%APPDATA%\DynamicRust\config.json`. |
+| Tìm tài liệu & Ghi chú nhanh | **DynamicRust + Kensaku** | PieWheel gửi `document_search` / `prewarm` / `quick_capture` qua `WM_COPYDATA` (`PWHE`). |
+| Thông báo AI Agent & Windows Apps | **DynamicRust** | Hook `ai_notify.py` gửi trực tiếp qua `WM_COPYDATA`; app Windows đi qua WinRT Action Center. |
+| Nhạc, Lyrics, Volume/Clipboard HUD, Tắt Mic | **MuBar** | Tách biệt hoàn toàn, không chồng lấn tính năng. |
 
 Giao thức chi tiết: [`src/piewheel_link.rs`](src/piewheel_link.rs).
 
 ---
 
-## Không chiếm phím tắt toàn máy
-
-Island **không đăng ký phím tắt toàn cục nào**, nên `Ctrl+Shift+N` (tab ẩn danh), `Ctrl+Shift+I` (DevTools), `Ctrl+Shift+M` (Teams/Chrome)… vẫn hoạt động bình thường trong app khác.
-
-| Việc | Cách mở |
-| :--- | :--- |
-| Tắt / Bật Microphone | Click chấm mic trên Island · nút *Mic* tab *Nhanh* · chip PieWheel |
-| Ghi chú nhanh & Hẹn giờ | Menu khay · tab *Nhanh* · chip PieWheel (cánh 6h) |
-| Ẩn / Hiện Island | Menu khay → *Ẩn / Hiện* |
-
----
-
-## Build & Kiểm thử từ source (Windows)
+## Build & Kiểm thử từ source (Windows MSVC)
 
 ```powershell
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo build --release
+cargo +stable-x86_64-pc-windows-gnu clippy --all-targets -- -D warnings
+cargo +stable-x86_64-pc-windows-msvc test --locked
+cargo +stable-x86_64-pc-windows-msvc build --release --locked
 ```
 
-File thực thi sau khi build nằm tại `target/release/dynamic-rust.exe`.
+File thực thi portable sau khi build nằm tại `target/release/dynamic-rust.exe` (tên hiển thị cửa sổ/gói MSIX: `Rustamic`).
+
+### Theo dõi độ ổn định
+
+Script tùy chọn dưới đây đo tiến trình đang chạy mỗi phút trong 8 giờ. Script tự dừng khi tiến trình thoát, không đọc nội dung thông báo hoặc tên tài liệu.
+
+```powershell
+$app = Get-Process -Name dynamic-rust -ErrorAction Stop
+$csv = Join-Path $PWD ("target\runtime-" + (Get-Date -Format yyyyMMdd-HHmmss) + ".csv")
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\measure-runtime.ps1 -AppProcessId $app.Id -CsvPath $csv
+```
+
+So sánh `PrivateMiB`, `WorkingSetMiB` và `Handles` sau các khoảng ẩn liên tục ít nhất 2 phút. `CpuPercent` là trung bình trong khoảng giữa hai mẫu trên toàn bộ CPU. Mẫu đầu chỉ dùng làm mốc. Khi kiểm tra Sleep/Wake, đổi DPI hoặc khởi động lại Explorer, kiểm tra thêm vị trí icon, tốc độ làm mới, bản nháp Reply và thao tác rê khỏi popup.
 
 ---
 
 ## Ghi công & Giấy phép
 
-- Dự án được tùy biến chuyên biệt cho Windows từ mã nguồn gốc **[AndrewQng/DynamicRust](https://github.com/AndrewQng/DynamicRust)** (Rustamic, phát hành theo giấy phép **GPL-3.0-only**).
-- Toàn bộ thay đổi được giữ nguyên theo điều khoản **GPL-3.0-only** trong [LICENSE](LICENSE).
-
-### Tìm tài liệu trong Island
-
-Mở **Nhanh → Tìm**, chọn **Tìm tài liệu** trong menu khay, hoặc dùng cánh **Island** trên PieWheel. Chọn thư mục và tạo chỉ mục trong Kensaku trước. Đặt `kensaku-cli.exe` cạnh Island, trong `PATH`, hoặc đặt `KENSAKU_CLI` thành đường dẫn tuyệt đối đến CLI. [Tải Kensaku](https://github.com/yjid/kensaku/releases)
-
-Bảng giữ tối đa sáu kết quả. Cuộn hoặc nhấn ↑↓ để chọn, Enter để mở, Space để xem trích đoạn, Ctrl+Enter để mở thư mục chứa, Ctrl+C để chép đường dẫn. Kéo một kết quả sang ứng dụng nhận tệp hoặc nhấn Esc để quay về cửa sổ trước. Khi ô tìm trống, Island hiện tối đa năm tệp đã mở.
-
-Cấu hình `documentTimeoutMs` đặt thời hạn mỗi lượt gọi MCP (mặc định 8000 ms). Có thể đặt `ISLAND_DOCUMENT_PERF_LOG` thành đường dẫn tệp để ghi thời gian từ lúc nhận yêu cầu đến lúc có foreground và từ lần sửa truy vấn đến kết quả đầu tiên.
+- Dự án tùy biến từ mã nguồn gốc **[AndrewQng/DynamicRust](https://github.com/AndrewQng/DynamicRust)** (Rustamic, giấy phép **GPL-3.0-only**).
+- Toàn bộ thay đổi tuân thủ **GPL-3.0-only** trong [LICENSE](LICENSE).

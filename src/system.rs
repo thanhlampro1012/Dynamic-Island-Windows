@@ -1,10 +1,12 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use windows::core::{implement, w, PCWSTR};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use windows::core::{implement, w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, FILETIME,
-    GENERIC_READ, HANDLE, HWND, LPARAM, RECT, S_OK, WPARAM,
+    CloseHandle, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND,
+    LPARAM, RECT, S_OK,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -12,520 +14,42 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::Media::Audio::{
-    eCapture, eMultimedia, AudioSessionStateActive, IAudioSessionManager2, IMMDeviceEnumerator,
-    MMDeviceEnumerator,
-};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, IDataObject, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
-};
-use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{
-    DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK,
+    DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, DROPEFFECT,
+    DROPEFFECT_COPY, DROPEFFECT_LINK,
 };
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegNotifyChangeKeyValue, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY,
-    KEY_READ, KEY_SET_VALUE, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_QWORD,
-    REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Threading::{
-    CreateEventW, GetSystemTimes, OpenProcess, QueryFullProcessImageNameW, SetEvent,
-    WaitForMultipleObjects, INFINITE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, BHID_DataObject, IShellItem, ShellExecuteW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_RETURN,
+};
+use windows::Win32::UI::Shell::{
+    BHID_DataObject, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, IsIconic, IsWindowVisible, PostMessageW, GWL_STYLE, SW_SHOWNORMAL, WS_CAPTION,
+    AllowSetForegroundWindow, BringWindowToTop, EnumWindows, FindWindowExW, FindWindowW,
+    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    SwitchToThisWindow, ASFW_ANY, GWL_STYLE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WS_CAPTION,
     WS_THICKFRAME,
 };
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SystemStats {
-    pub has_battery: bool,
-    pub battery_percent: u8,
-    pub is_charging: bool,
-    pub cpu_percent: u8,
-    pub ram_percent: u8,
-    pub ram_used_gb: f32,
-    pub ram_total_gb: f32,
-    pub camera_active: bool,
-    pub mic_active: bool,
-}
-
-impl Default for SystemStats {
-    fn default() -> Self {
-        Self {
-            has_battery: false,
-            battery_percent: 100,
-            is_charging: true,
-            cpu_percent: 0,
-            ram_percent: 0,
-            ram_used_gb: 0.0,
-            ram_total_gb: 0.0,
-            camera_active: false,
-            mic_active: false,
-        }
-    }
-}
-
-/// Safe Send+Sync wrapper around a Win32 auto-reset Event handle for zero-overhead thread wakeups.
-struct WakeEvent(isize);
-
-impl WakeEvent {
-    fn new() -> Option<Self> {
-        unsafe { CreateEventW(None, false, false, None).ok().map(|h| Self(h.0 as isize)) }
-    }
-
-    fn signal(&self) {
-        if self.0 != 0 {
-            unsafe {
-                let _ = SetEvent(HANDLE(self.0 as *mut _));
-            }
-        }
-    }
-
-    fn raw(&self) -> HANDLE {
-        HANDLE(self.0 as *mut _)
-    }
-}
-
-impl Drop for WakeEvent {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            unsafe {
-                let _ = CloseHandle(HANDLE(self.0 as *mut _));
-            }
-            self.0 = 0;
-        }
-    }
-}
-
-pub struct SystemController {
-    pub latest: Arc<Mutex<SystemStats>>,
-    wake_event: Arc<WakeEvent>,
-    pub active_flag: Arc<AtomicBool>,
-    pub battery_flag: Arc<AtomicBool>,
-    pub privacy_flag: Arc<AtomicBool>,
-}
-
-impl SystemController {
-    pub fn trigger_refresh(&self) {
-        self.wake_event.signal();
-    }
-}
-
-#[derive(Default)]
-struct CpuSampler {
-    prev_idle: u64,
-    prev_kernel: u64,
-    prev_user: u64,
-    initialized: bool,
-}
-
-impl CpuSampler {
-    fn sample_percent(&mut self) -> u8 {
-        fn ft_to_u64(ft: FILETIME) -> u64 {
-            ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)
-        }
-        let mut idle = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        unsafe {
-            if GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).is_err() {
-                return 0;
-            }
-        }
-        let i = ft_to_u64(idle);
-        let k = ft_to_u64(kernel);
-        let u = ft_to_u64(user);
-
-        if !self.initialized {
-            self.prev_idle = i;
-            self.prev_kernel = k;
-            self.prev_user = u;
-            self.initialized = true;
-            return 0;
-        }
-
-        let d_idle = i.saturating_sub(self.prev_idle);
-        let d_kernel = k.saturating_sub(self.prev_kernel);
-        let d_user = u.saturating_sub(self.prev_user);
-        self.prev_idle = i;
-        self.prev_kernel = k;
-        self.prev_user = u;
-
-        let total = d_kernel.saturating_add(d_user);
-        if total == 0 {
-            return 0;
-        }
-        let busy = total.saturating_sub(d_idle);
-        (((busy as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0)) as u8
-    }
-}
-
-fn read_memory() -> (u8, f32, f32) {
-    unsafe {
-        let mut mem = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        if GlobalMemoryStatusEx(&mut mem).is_ok() && mem.ullTotalPhys > 0 {
-            let gb = 1024.0 * 1024.0 * 1024.0;
-            let total_gb = ((mem.ullTotalPhys as f64 / gb) * 10.0).round() as f32 / 10.0;
-            let used_bytes = mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys);
-            let used_gb = ((used_bytes as f64 / gb) * 10.0).round() as f32 / 10.0;
-            let pct = mem.dwMemoryLoad.min(100) as u8;
-            return (pct, used_gb, total_gb);
-        }
-    }
-    (0, 0.0, 0.0)
-}
-
-pub fn read_power() -> (bool, u8, bool) {
-    let mut status = SYSTEM_POWER_STATUS::default();
-    unsafe {
-        if GetSystemPowerStatus(&mut status).is_ok() {
-            let no_battery = (status.BatteryFlag & 128) != 0 || status.BatteryLifePercent == 255;
-            let has_battery = !no_battery;
-            let percent = if has_battery {
-                status.BatteryLifePercent.min(100)
-            } else {
-                100
-            };
-            let is_charging = status.ACLineStatus == 1;
-            return (has_battery, percent, is_charging);
-        }
-    }
-    (false, 100, true)
-}
-
-fn read_reg_u64(hkey: HKEY, name: PCWSTR) -> Option<u64> {
-    unsafe {
-        let mut ty = REG_VALUE_TYPE::default();
-        let mut val: u64 = 0;
-        let mut size = std::mem::size_of::<u64>() as u32;
-        if RegQueryValueExW(
-            hkey,
-            name,
-            None,
-            Some(&mut ty),
-            Some(&mut val as *mut u64 as *mut u8),
-            Some(&mut size),
-        )
-        .is_ok()
-            && ty == REG_QWORD
-        {
-            Some(val)
-        } else {
-            None
-        }
-    }
-}
-
-fn collect_running_exe_paths() -> Vec<String> {
-    let mut pids = [0u32; 1024];
-    let mut bytes_returned = 0u32;
-    unsafe {
-        if EnumProcesses(
-            pids.as_mut_ptr(),
-            (pids.len() * std::mem::size_of::<u32>()) as u32,
-            &mut bytes_returned,
-        )
-        .is_err()
-        {
-            return Vec::new();
-        }
-    }
-    let count = (bytes_returned as usize / std::mem::size_of::<u32>()).min(pids.len());
-    let mut paths = Vec::with_capacity(count);
-    let mut buf = [0u16; 520];
-    for &pid in &pids[..count] {
-        if pid == 0 {
-            continue;
-        }
-        unsafe {
-            if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-                let mut len = buf.len() as u32;
-                if QueryFullProcessImageNameW(
-                    handle,
-                    PROCESS_NAME_WIN32,
-                    windows::core::PWSTR(buf.as_mut_ptr()),
-                    &mut len,
-                )
-                .is_ok()
-                    && len > 0
-                {
-                    paths.push(String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase());
-                }
-                let _ = CloseHandle(handle);
-            }
-        }
-    }
-    paths
-}
-
-/// Fast zero-OpenProcess check for a visible Windows Camera UWP window (`ApplicationFrameWindow`).
-fn is_windows_camera_window_visible() -> bool {
-    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let found = &mut *(lparam.0 as *mut bool);
-        if *found || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            return BOOL(1);
-        }
-        let mut cls = [0u16; 48];
-        let clen = GetClassNameW(hwnd, &mut cls);
-        if clen <= 0 {
-            return BOOL(1);
-        }
-        const UWP_CLS: [u16; 22] = [
-            b'A' as u16, b'p' as u16, b'p' as u16, b'l' as u16, b'i' as u16, b'c' as u16,
-            b'a' as u16, b't' as u16, b'i' as u16, b'o' as u16, b'n' as u16, b'F' as u16,
-            b'r' as u16, b'a' as u16, b'm' as u16, b'e' as u16, b'W' as u16, b'i' as u16,
-            b'n' as u16, b'd' as u16, b'o' as u16, b'w' as u16,
-        ];
-        if cls[..clen as usize] != UWP_CLS {
-            return BOOL(1);
-        }
-        let mut cloaked: i32 = 0;
-        if DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            &mut cloaked as *mut i32 as *mut c_void,
-            std::mem::size_of::<i32>() as u32,
-        )
-        .is_ok()
-            && cloaked != 0
-        {
-            return BOOL(1);
-        }
-        let mut title_buf = [0u16; 64];
-        let tlen = GetWindowTextW(hwnd, &mut title_buf);
-        if tlen > 0 {
-            let title = String::from_utf16_lossy(&title_buf[..tlen as usize]);
-            if title.eq_ignore_ascii_case("Camera") || title == "Máy ảnh" || title == "相机" {
-                *found = true;
-                return BOOL(0);
-            }
-        }
-        BOOL(1)
-    }
-    let mut found = false;
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut found as *mut _ as isize));
-    }
-    found
-}
-
-fn scan_consent_key_active(
-    parent: HKEY,
-    depth: u8,
-    running_exes: &mut Option<Vec<String>>,
-) -> bool {
-    if depth > 2 {
-        return false;
-    }
-    unsafe {
-        let mut idx = 0u32;
-        let mut name_buf = [0u16; 256];
-        loop {
-            let mut name_len = name_buf.len() as u32;
-            if RegEnumKeyExW(
-                parent,
-                idx,
-                windows::core::PWSTR(name_buf.as_mut_ptr()),
-                &mut name_len,
-                None,
-                windows::core::PWSTR::null(),
-                None,
-                None,
-            )
-            .is_err()
-            {
-                break;
-            }
-            idx += 1;
-            if name_len == 0 {
-                continue;
-            }
-            let n = (name_len as usize).min(name_buf.len() - 1);
-            name_buf[n] = 0;
-
-            let mut sub_key = HKEY::default();
-            if RegOpenKeyExW(
-                parent,
-                PCWSTR(name_buf.as_ptr()),
-                0,
-                KEY_READ,
-                &mut sub_key,
-            )
-            .is_ok()
-            {
-                let start = read_reg_u64(sub_key, w!("LastUsedTimeStart")).unwrap_or(0);
-                // Missing LastUsedTimeStop on a newly started session means STILL ACTIVE (0)!
-                let stop = read_reg_u64(sub_key, w!("LastUsedTimeStop")).unwrap_or(0);
-                let mut active = start > 0 && stop == 0;
-
-                // Lazily enumerate running processes ONLY when a NonPackaged key reports active!
-                if active && depth == 1 {
-                    let sub_name = String::from_utf16_lossy(&name_buf[..n]);
-                    let decoded_path = sub_name.replace('#', "\\").to_ascii_lowercase();
-                    let exes = running_exes.get_or_insert_with(collect_running_exe_paths);
-                    active = exes.iter().any(|p| p == &decoded_path);
-                }
-
-                if !active && depth == 0 && n == 11 {
-                    let sub_name = String::from_utf16_lossy(&name_buf[..n]);
-                    if sub_name.eq_ignore_ascii_case("NonPackaged") {
-                        active = scan_consent_key_active(sub_key, depth + 1, running_exes);
-                    }
-                }
-                let _ = RegCloseKey(sub_key);
-                if active {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Checks Windows CapabilityAccessManager registry across BOTH HKCU and HKLM!
-fn is_capability_in_use(path: PCWSTR, running_exes: &mut Option<Vec<String>>) -> bool {
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        unsafe {
-            let mut hkey = HKEY::default();
-            if RegOpenKeyExW(root, path, 0, KEY_READ, &mut hkey).is_ok() {
-                let active = scan_consent_key_active(hkey, 0, running_exes);
-                let _ = RegCloseKey(hkey);
-                if active {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Real-time WASAPI CoreAudio capture session probe reusing a persistent `IMMDeviceEnumerator`
-/// (ZERO per-poll `CoCreateInstance` COM churn!).
-fn is_mic_session_active_coreaudio(enumerator: &Option<IMMDeviceEnumerator>) -> bool {
-    let Some(enumerator) = enumerator else {
-        return false;
-    };
-    unsafe {
-        let Ok(device) = enumerator.GetDefaultAudioEndpoint(eCapture, eMultimedia) else {
-            return false;
-        };
-        let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None) else {
-            return false;
-        };
-        let Ok(sessions) = mgr.GetSessionEnumerator() else {
-            return false;
-        };
-        let count = sessions.GetCount().unwrap_or(0);
-        for i in 0..count {
-            if let Ok(ctrl) = sessions.GetSession(i) {
-                if ctrl.GetState().ok() == Some(AudioSessionStateActive) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-const WEBCAM_KEY: PCWSTR =
-    w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam");
-const MIC_KEY: PCWSTR =
-    w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
-
-fn read_privacy_dots(enumerator: &Option<IMMDeviceEnumerator>) -> (bool, bool) {
-    let mut running_exes: Option<Vec<String>> = None;
-    let cam = is_capability_in_use(WEBCAM_KEY, &mut running_exes)
-        || is_windows_camera_window_visible();
-    let mic = is_capability_in_use(MIC_KEY, &mut running_exes)
-        || is_mic_session_active_coreaudio(enumerator);
-    (cam, mic)
-}
-
-/// Kernel event-driven watcher for Camera & Microphone CapabilityAccessManager registry keys.
-/// Wakes the thread in <1ms with 0.00% idle CPU whenever any app activates/deactivates Cam or Mic!
-struct ConsentRegWatcher {
-    keys: Vec<HKEY>,
-    event: HANDLE,
-}
-
-impl ConsentRegWatcher {
-    fn new() -> Option<Self> {
-        unsafe {
-            let event = CreateEventW(None, false, false, None).ok()?;
-            let mut keys = Vec::with_capacity(4);
-            for (root, path) in [
-                (HKEY_CURRENT_USER, WEBCAM_KEY),
-                (HKEY_CURRENT_USER, MIC_KEY),
-                (HKEY_LOCAL_MACHINE, WEBCAM_KEY),
-                (HKEY_LOCAL_MACHINE, MIC_KEY),
-            ] {
-                let mut hkey = HKEY::default();
-                if RegOpenKeyExW(root, path, 0, KEY_NOTIFY | KEY_READ, &mut hkey).is_ok() {
-                    keys.push(hkey);
-                }
-            }
-            if keys.is_empty() {
-                let _ = CloseHandle(event);
-                return None;
-            }
-            let w = Self { keys, event };
-            w.rearm();
-            Some(w)
-        }
-    }
-
-    fn rearm(&self) {
-        let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
-        for &hkey in &self.keys {
-            unsafe {
-                let _ = RegNotifyChangeKeyValue(hkey, true, filter, self.event, true);
-            }
-        }
-    }
-
-    fn event_handle(&self) -> HANDLE {
-        self.event
-    }
-}
-
-impl Drop for ConsentRegWatcher {
-    fn drop(&mut self) {
-        unsafe {
-            for hkey in self.keys.drain(..) {
-                let _ = RegCloseKey(hkey);
-            }
-            let _ = CloseHandle(self.event);
-        }
-    }
-}
-
 fn wide_eq_ascii(wide: &[u16], ascii: &str) -> bool {
     let b = ascii.as_bytes();
-    if wide.len() != b.len() {
-        return false;
-    }
-    wide.iter()
-        .zip(b.iter())
-        .all(|(&w, &c)| w == c as u16)
+    wide.len() == b.len() && wide.iter().zip(b.iter()).all(|(&w, &c)| w == c as u16)
 }
 
-/// Detects whether a fullscreen game or video is currently covering the monitor where the Island lives.
-/// Zero heap allocations!
+/// Kiểm tra có ứng dụng toàn màn hình (game / video) đang phủ màn hình chứa cửa sổ không.
 pub fn is_fullscreen_app_active(self_hwnd: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -536,7 +60,6 @@ pub fn is_fullscreen_app_active(self_hwnd: HWND) -> bool {
             return false;
         }
 
-        // Ignore desktop, taskbar & shell host windows (0 heap allocs!)
         let mut cls_buf = [0u16; 64];
         let cls_len = GetClassNameW(fg, &mut cls_buf);
         if cls_len > 0 {
@@ -553,7 +76,6 @@ pub fn is_fullscreen_app_active(self_hwnd: HWND) -> bool {
             }
         }
 
-        // Ignore cloaked UWP background windows
         let mut cloaked: i32 = 0;
         if DwmGetWindowAttribute(
             fg,
@@ -567,7 +89,6 @@ pub fn is_fullscreen_app_active(self_hwnd: HWND) -> bool {
             return false;
         }
 
-        // Only hide if the fullscreen app is on the SAME monitor as Rustamic
         let self_mon = MonitorFromWindow(self_hwnd, MONITOR_DEFAULTTONEAREST);
         let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
         if self_mon != fg_mon {
@@ -610,11 +131,9 @@ pub fn is_fullscreen_app_active(self_hwnd: HWND) -> bool {
             || work.right != mon.right
             || work.bottom != mon.bottom;
         if has_visible_taskbar {
-            // Covering the taskbar area cleanly means true fullscreen (game / browser video / VLC)
             return true;
         }
 
-        // If user has auto-hide taskbar enabled, distinguish true fullscreen from normal maximized window
         let style = GetWindowLongW(fg, GWL_STYLE) as u32;
         (style & WS_CAPTION.0) == 0 || (style & WS_THICKFRAME.0) == 0
     }
@@ -668,57 +187,6 @@ pub fn set_start_with_windows(enable: bool) -> bool {
     }
 }
 
-/// Queries the internal laptop LCD panel brightness (`0..=100%`) directly via `\\.\LCD`
-/// `IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS` (`<0.05 ms`, zero WMI/COM overhead).
-/// Returns `None` on desktop PCs without an internal laptop panel.
-pub fn read_laptop_brightness() -> Option<u8> {
-    const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
-    #[repr(C)]
-    #[derive(Default)]
-    struct DisplayBrightness {
-        display_policy: u8,
-        ac_brightness: u8,
-        dc_brightness: u8,
-    }
-    unsafe {
-        let handle = CreateFileW(
-            w!("\\\\.\\LCD"),
-            GENERIC_READ.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        )
-        .ok()?;
-        let mut db = DisplayBrightness::default();
-        let mut bytes_ret: u32 = 0;
-        let ok = DeviceIoControl(
-            handle,
-            IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
-            None,
-            0,
-            Some((&mut db as *mut DisplayBrightness).cast()),
-            std::mem::size_of::<DisplayBrightness>() as u32,
-            Some(&mut bytes_ret),
-            None,
-        )
-        .is_ok();
-        let _ = CloseHandle(handle);
-        if !ok || bytes_ret < 3 {
-            return None;
-        }
-        // display_policy bit 1 = AC, bit 2 = DC
-        let val = if (db.display_policy & 0x02) != 0 && (db.display_policy & 0x01) == 0 {
-            db.dc_brightness
-        } else {
-            db.ac_brightness
-        };
-        Some(val.min(100))
-    }
-}
-
-/// Opens a file or folder path using the default Windows Shell handler.
 pub fn open_file_path(path: &str) -> bool {
     if path.trim().is_empty() {
         return false;
@@ -736,6 +204,915 @@ pub fn open_file_path(path: &str) -> bool {
         );
         opened.0 as isize > 32
     }
+}
+
+/// Giờ hiện tại dạng `HH:MM` theo giờ địa phương.
+pub fn local_time_hm() -> String {
+    let st = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}", st.wHour, st.wMinute)
+}
+
+/// Thông tin hình học thời gian thực của Taskbar cạnh dưới (bám từng pixel khi trượt Auto-Hide).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskbarGeometry {
+    /// Chiều cao toàn phần của thanh Taskbar (physical px, vd 60px ở 125% DPI).
+    pub full_height_px: i32,
+    /// Chiều cao phần Taskbar đang lộ thực tế trên màn hình (`0..=full_height_px`).
+    /// Khi Auto-Hide ẩn hẳn thường bằng `0..=2 px`; lúc trượt lên/xuống đổi mượt từng pixel.
+    pub exposed_px: i32,
+    /// Khoảng cách từ mép phải màn hình sang bên trái vùng khay hệ thống (`TrayNotifyWnd` + nút MuBar nếu có), physical px.
+    pub right_inset_px: i32,
+}
+
+/// Cache handle & kích thước màn hình để mỗi lần poll Taskbar chỉ chạy đúng 1 lệnh `GetWindowRect`
+/// (< 1.5 µs, ~0.00% CPU) thay vì gọi lặp 6–8 Win32 API mỗi tick.
+pub struct TaskbarCache {
+    tray: HWND,
+    notify_wnd: HWND,
+    mubar_wnd: HWND,
+    mon: RECT,
+    work_bottom: i32,
+    right_inset_px: i32,
+    last_refresh: Option<std::time::Instant>,
+}
+
+impl Default for TaskbarCache {
+    fn default() -> Self {
+        Self {
+            tray: HWND::default(),
+            notify_wnd: HWND::default(),
+            mubar_wnd: HWND::default(),
+            mon: RECT::default(),
+            work_bottom: 0,
+            right_inset_px: 266,
+            last_refresh: None,
+        }
+    }
+}
+
+impl TaskbarCache {
+    pub fn tray_hwnd(&self) -> HWND {
+        self.tray
+    }
+
+    pub fn monitor_bottom(&self) -> i32 {
+        self.mon.bottom
+    }
+
+    pub fn invalidate(&mut self) {
+        self.last_refresh = None;
+        self.tray = HWND::default();
+        self.notify_wnd = HWND::default();
+        self.mubar_wnd = HWND::default();
+    }
+
+    fn refresh_static(&mut self, hwnd: HWND) -> bool {
+        unsafe {
+            let mon_h = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(mon_h, &mut mi).as_bool() {
+                return false;
+            }
+            self.mon = mi.rcMonitor;
+            self.work_bottom = mi.rcWork.bottom;
+
+            if self.tray.0.is_null() || !IsWindow(self.tray).as_bool() {
+                self.tray = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
+                self.notify_wnd = HWND::default();
+            }
+            if !self.tray.0.is_null()
+                && (self.notify_wnd.0.is_null() || !IsWindow(self.notify_wnd).as_bool())
+            {
+                self.notify_wnd = FindWindowExW(
+                    self.tray,
+                    HWND::default(),
+                    w!("TrayNotifyWnd"),
+                    PCWSTR::null(),
+                )
+                .unwrap_or_default();
+            }
+            if self.mubar_wnd.0.is_null() || !IsWindow(self.mubar_wnd).as_bool() {
+                self.mubar_wnd = FindWindowW(w!("MuBar.Bar"), PCWSTR::null()).unwrap_or_default();
+            }
+
+            let mut inset = 266i32;
+            if !self.notify_wnd.0.is_null() {
+                let mut nrc = RECT::default();
+                if GetWindowRect(self.notify_wnd, &mut nrc).is_ok() && nrc.left > self.mon.left {
+                    inset = (self.mon.right - nrc.left).clamp(140, 420);
+                }
+            }
+            if !self.mubar_wnd.0.is_null() && IsWindowVisible(self.mubar_wnd).as_bool() {
+                let mut trc = RECT::default();
+                let full_h = if !self.tray.0.is_null() && GetWindowRect(self.tray, &mut trc).is_ok()
+                {
+                    (trc.bottom - trc.top).clamp(32, 120)
+                } else {
+                    48
+                };
+                let scale_est = (full_h as f32 / 48.0).clamp(1.0, 2.5);
+                // Chừa đúng 80 DIP (~100 px ở 125% DPI) cho cụm nút MuBar (cả 1 đĩa lẫn 2 nút),
+                // bỏ khoảng trống thừa để khay thông báo không bao giờ lấn sang icon app giữa Taskbar!
+                let mubar_pad = (80.0 * scale_est).round() as i32;
+                inset = (inset + mubar_pad).min(520);
+            }
+            self.right_inset_px = inset;
+            self.last_refresh = Some(std::time::Instant::now());
+            true
+        }
+    }
+
+    /// Đọc nhanh tọa độ thực tế của `Shell_TrayWnd` (refresh cache mỗi 2.5s hoặc khi handle đổi).
+    pub fn query(&mut self, hwnd: HWND) -> Option<TaskbarGeometry> {
+        let stale = self
+            .last_refresh
+            .is_none_or(|t| t.elapsed().as_millis() >= 2500)
+            || self.tray.0.is_null()
+            || !unsafe { IsWindow(self.tray).as_bool() };
+        if stale && !self.refresh_static(hwnd) {
+            return None;
+        }
+        unsafe {
+            let (full_height_px, exposed_px) = if self.work_bottom < self.mon.bottom - 4 {
+                let h = (self.mon.bottom - self.work_bottom).clamp(32, 120);
+                (h, h)
+            } else if !self.tray.0.is_null() && IsWindowVisible(self.tray).as_bool() {
+                let mut rc = RECT::default();
+                if GetWindowRect(self.tray, &mut rc).is_ok()
+                    && rc.right > self.mon.left
+                    && rc.left < self.mon.right
+                {
+                    let full_h = (rc.bottom - rc.top).clamp(32, 120);
+                    let exp = (self.mon.bottom - rc.top).clamp(0, full_h);
+                    (full_h, exp)
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            };
+            Some(TaskbarGeometry {
+                full_height_px,
+                exposed_px,
+                right_inset_px: self.right_inset_px,
+            })
+        }
+    }
+}
+
+/// Truy vấn một lần không cần giữ cache ngoài (dùng khi khởi tạo hoặc nhận tin đột xuất).
+pub fn taskbar_geometry(hwnd: HWND) -> Option<TaskbarGeometry> {
+    let mut cache = TaskbarCache::default();
+    cache.query(hwnd)
+}
+
+fn window_exe_path(hwnd: HWND) -> Option<PathBuf> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 320];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+}
+
+fn window_exe_lowercase(hwnd: HWND) -> Option<String> {
+    let path = window_exe_path(hwnd)?;
+    let exe = path.file_name()?.to_string_lossy();
+    Some(exe.to_ascii_lowercase())
+}
+
+/// Dò đường dẫn `.exe` thật của ứng dụng đang chạy khớp `hint` (dùng để trích icon 64×64 cho mọi app Windows).
+pub fn find_running_exe_path(hint: &str) -> Option<PathBuf> {
+    let needle = hint.trim().to_ascii_lowercase();
+    if needle.len() < 3 {
+        return None;
+    }
+    struct Search {
+        needle: String,
+        found: Option<PathBuf>,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let st = &mut *(lparam.0 as *mut Search);
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        if let Some(path) = window_exe_path(hwnd) {
+            let exe = path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if exe.contains(&st.needle) {
+                st.found = Some(path);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search {
+        needle,
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenOutcome {
+    FocusedExisting(HWND),
+    WokeOrLaunched,
+    NotFound,
+}
+
+fn is_helper_window_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "IME"
+            | "MSCTFIME UI"
+            | "OleDdeWndClass"
+            | "Base_PowerMessageWindow"
+            | "Electron_NotifyIconHostWindow"
+            | "Electron_SystemPreferencesHostWindow"
+            | "Chrome_WidgetWin_0"
+    )
+}
+
+fn extract_context_needle(app_id: &str, title_hint: &str) -> String {
+    let trimmed = title_hint.trim();
+    if let Some((_, right)) = trimmed.rsplit_once(" · ") {
+        let r = right.trim();
+        if r.chars().count() >= 2 {
+            return r.to_lowercase();
+        }
+    }
+    match app_id {
+        "messenger" => "messenger".to_string(),
+        "facebook" => "facebook".to_string(),
+        "gmail" => "gmail".to_string(),
+        "youtube" => "youtube".to_string(),
+        "github" => "github".to_string(),
+        _ => {
+            if trimmed.chars().count() >= 3 {
+                trimmed.to_lowercase()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+fn web_app_fallback_url(app_id: &str) -> Option<&'static str> {
+    match app_id {
+        "messenger" => Some("https://www.messenger.com/"),
+        "facebook" => Some("https://www.facebook.com/"),
+        "gmail" => Some("https://mail.google.com/"),
+        "youtube" => Some("https://www.youtube.com/"),
+        "github" => Some("https://github.com/notifications"),
+        _ => None,
+    }
+}
+
+fn activate_hwnd(target: HWND, was_hidden: bool) -> bool {
+    unsafe {
+        if target.0.is_null() || !IsWindow(target).as_bool() {
+            return false;
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if was_hidden {
+            let _ = ShowWindow(target, SW_SHOW);
+        }
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(target);
+        let ok = SetForegroundWindow(target).as_bool();
+        SwitchToThisWindow(target, true);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        ok || GetForegroundWindow() == target
+    }
+}
+
+/// Mở & đưa đúng cửa sổ của thông báo lên trước (khớp đúng workspace Antigravity/VS Code,
+/// đúng tab Messenger/Chrome, hoặc đánh thức Zalo/Telegram đang ẩn trong khay hệ thống).
+pub fn open_notification_target(app_id: &str, target_hint: &str, title_hint: &str) -> OpenOutcome {
+    let exe_needle = target_hint.trim().to_ascii_lowercase();
+    let ctx_needle = extract_context_needle(app_id, title_hint);
+    if exe_needle.is_empty() && ctx_needle.is_empty() {
+        return OpenOutcome::NotFound;
+    }
+
+    struct Search {
+        exe_needle: String,
+        ctx_needle: String,
+        best_exact: HWND,
+        best_vis_exe: HWND,
+        best_vis_title: HWND,
+        best_hidden_exe: HWND,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let st = &mut *(lparam.0 as *mut Search);
+        let mut cls_buf = [0u16; 96];
+        let clen = GetClassNameW(hwnd, &mut cls_buf);
+        if clen > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..clen as usize]);
+            if is_helper_window_class(&cls) {
+                return BOOL(1);
+            }
+        }
+
+        let mut title_buf = [0u16; 256];
+        let tlen = GetWindowTextW(hwnd, &mut title_buf);
+        if tlen <= 0 {
+            return BOOL(1);
+        }
+        let title_low = String::from_utf16_lossy(&title_buf[..tlen as usize]).to_lowercase();
+        let vis = IsWindowVisible(hwnd).as_bool();
+
+        let mut cloaked: i32 = 0;
+        let is_cloaked = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut i32 as *mut c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0;
+
+        let exe_matches = !st.exe_needle.is_empty()
+            && window_exe_lowercase(hwnd).is_some_and(|e| e.contains(&st.exe_needle));
+        let ctx_matches = !st.ctx_needle.is_empty() && title_low.contains(&st.ctx_needle);
+
+        if vis && !is_cloaked {
+            if exe_matches && ctx_matches {
+                st.best_exact = hwnd;
+                return BOOL(0);
+            }
+            if exe_matches && st.best_vis_exe.0.is_null() {
+                st.best_vis_exe = hwnd;
+            }
+            if st.best_vis_title.0.is_null()
+                && (ctx_matches
+                    || (!st.exe_needle.is_empty() && title_low.contains(&st.exe_needle)))
+            {
+                st.best_vis_title = hwnd;
+            }
+        } else if exe_matches && st.best_hidden_exe.0.is_null() {
+            st.best_hidden_exe = hwnd;
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search {
+        exe_needle: exe_needle.clone(),
+        ctx_needle,
+        best_exact: HWND::default(),
+        best_vis_exe: HWND::default(),
+        best_vis_title: HWND::default(),
+        best_hidden_exe: HWND::default(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut search as *mut Search as isize));
+    }
+
+    let visible_target = if !search.best_exact.0.is_null() {
+        search.best_exact
+    } else if !search.best_vis_exe.0.is_null() {
+        search.best_vis_exe
+    } else {
+        search.best_vis_title
+    };
+
+    if !visible_target.0.is_null() && activate_hwnd(visible_target, false) {
+        return OpenOutcome::FocusedExisting(visible_target);
+    }
+
+    // App đang thu nhỏ vào khay hệ thống (vd Zalo, Telegram, Discord) hoặc chưa mở:
+    // Gọi chạy .exe để kích hoạt chuẩn single-instance của app -> bung thẳng UI lên màn hình!
+    if let Some(exe) = crate::app_icons::find_app_exe_for_launch(app_id, target_hint) {
+        if open_file_path(&exe.to_string_lossy()) {
+            return OpenOutcome::WokeOrLaunched;
+        }
+    }
+
+    if !search.best_hidden_exe.0.is_null() && activate_hwnd(search.best_hidden_exe, true) {
+        return OpenOutcome::WokeOrLaunched;
+    }
+
+    if let Some(url) = web_app_fallback_url(app_id) {
+        if open_file_path(url) {
+            return OpenOutcome::WokeOrLaunched;
+        }
+    }
+
+    OpenOutcome::NotFound
+}
+
+fn send_key_event(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn send_unicode_event(code_unit: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: code_unit,
+                dwFlags: if key_up {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+// Khóa đúng cửa sổ, tiến trình, ô focus và tiêu đề. Không coi mọi tab trình duyệt là cùng đích.
+#[derive(PartialEq, Debug)]
+struct ReplyFocus {
+    window: isize,
+    control: isize,
+    process: u32,
+    title: String,
+}
+
+fn reply_focus() -> Option<ReplyFocus> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        let tid = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if tid == 0 || pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(tid, &mut gui).ok()?;
+        if gui.hwndActive != hwnd || gui.hwndFocus.0.is_null() {
+            return None;
+        }
+        let mut title = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut title);
+        if len <= 0 || len as usize == title.len() - 1 {
+            return None;
+        }
+        Some(ReplyFocus {
+            window: hwnd.0 as isize,
+            control: gui.hwndFocus.0 as isize,
+            process: pid,
+            title: String::from_utf16_lossy(&title[..len as usize]).to_lowercase(),
+        })
+    }
+}
+
+fn reply_destination_matches(
+    exe: &str,
+    title: &str,
+    app: &str,
+    hint: &str,
+    recipient: &str,
+    require_recipient: bool,
+) -> bool {
+    let process = exe.trim_end_matches(".exe");
+    let hint = hint.trim().trim_end_matches(".exe");
+    let browser = matches!(
+        process,
+        "chrome" | "msedge" | "firefox" | "brave" | "coccoc" | "opera"
+    );
+    if !(process.eq_ignore_ascii_case(hint) || process.eq_ignore_ascii_case(app)) {
+        return false;
+    }
+    let who = recipient.trim().to_lowercase();
+    let mut parts = title
+        .split(" - ")
+        .flat_map(|s| s.split(" — "))
+        .flat_map(|s| s.split(['|', '·']))
+        .map(str::trim);
+    // Tên app hoặc trình duyệt tự nó không xác nhận người nhận.
+    let named = !who.is_empty()
+        && !who.eq_ignore_ascii_case(app)
+        && !who.eq_ignore_ascii_case(process)
+        && parts.clone().any(|part| part == who);
+    if browser {
+        return named
+            && !app.is_empty()
+            && !process.eq_ignore_ascii_case(app)
+            && parts.any(|part| {
+                part.strip_suffix(" web")
+                    .unwrap_or(part)
+                    .eq_ignore_ascii_case(app)
+            });
+    }
+    // Một số app desktop chỉ hiển thị tên app. Chỉ cho phép điền khi đó, không tự gửi.
+    named
+        || (!require_recipient
+            && (title.eq_ignore_ascii_case(app) || title.eq_ignore_ascii_case(process)))
+}
+
+fn send_unicode_text(
+    text: &str,
+    auto_enter: bool,
+    still_focused: impl Fn() -> bool,
+    mut send: impl FnMut(&[INPUT]) -> usize,
+) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let mut batch = Vec::with_capacity(64);
+    for ch in text.chars() {
+        // Không tách cặp UTF-16 của emoji giữa hai lần kiểm tra focus.
+        if batch.len() + ch.len_utf16() * 2 > 64 {
+            if !still_focused() || send(&batch) != batch.len() {
+                return false;
+            }
+            batch.clear();
+        }
+        for &cu in ch.encode_utf16(&mut [0; 2]).iter() {
+            batch.push(send_unicode_event(cu, false));
+            batch.push(send_unicode_event(cu, true));
+        }
+    }
+    if !still_focused() || send(&batch) != batch.len() {
+        return false;
+    }
+    if auto_enter {
+        std::thread::sleep(std::time::Duration::from_millis(65));
+        let enter = [
+            send_key_event(VK_RETURN, false),
+            send_key_event(VK_RETURN, true),
+        ];
+        return still_focused() && send(&enter) == enter.len();
+    }
+    true
+}
+
+/// `true` chỉ xác nhận đã tạo worker. Kết quả thực tế trả qua `done`.
+pub fn send_quick_reply(
+    app_id: &str,
+    target_hint: &str,
+    title_hint: &str,
+    text: String,
+    auto_enter: bool,
+    done: impl FnOnce(bool) + Send + 'static,
+) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let locked = match open_notification_target(app_id, target_hint, title_hint) {
+        OpenOutcome::FocusedExisting(hwnd) => {
+            let Some(focus) = reply_focus().filter(|f| f.window == hwnd.0 as isize) else {
+                return false;
+            };
+            Some(focus)
+        }
+        OpenOutcome::WokeOrLaunched => None,
+        OpenOutcome::NotFound => return false,
+    };
+    let app = app_id.to_owned();
+    let hint = target_hint.to_owned();
+    let recipient = title_hint.to_owned();
+    std::thread::Builder::new()
+        .name("dynamicrust-quick-reply".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(if locked.is_some() {
+                150
+            } else {
+                420
+            }));
+            let ok = reply_focus().is_some_and(|focus| {
+                if locked.as_ref().is_some_and(|initial| initial != &focus) {
+                    return false;
+                }
+                let Some(exe) = window_exe_lowercase(HWND(focus.window as *mut _)) else {
+                    return false;
+                };
+                if !reply_destination_matches(
+                    &exe,
+                    &focus.title,
+                    &app,
+                    &hint,
+                    &recipient,
+                    auto_enter || locked.is_none(),
+                ) {
+                    return false;
+                }
+                send_unicode_text(
+                    &text,
+                    auto_enter,
+                    || reply_focus().as_ref() == Some(&focus),
+                    |batch| unsafe {
+                        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
+                    },
+                )
+            });
+            done(ok);
+        })
+        .is_ok()
+}
+
+#[cfg(test)]
+mod reply_input_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_wrong_chat_tab_and_unconfirmed_auto_enter() {
+        assert!(reply_destination_matches(
+            "zalo.exe", "zalo", "zalo", "zalo", "Minh Anh", false
+        ));
+        assert!(!reply_destination_matches(
+            "zalo.exe", "zalo", "zalo", "zalo", "Minh Anh", true
+        ));
+        assert!(!reply_destination_matches(
+            "chrome.exe",
+            "mail - google chrome",
+            "messenger",
+            "chrome",
+            "Minh Anh",
+            false
+        ));
+        assert!(!reply_destination_matches(
+            "chrome.exe",
+            "minh anh thư | messenger - chrome",
+            "messenger",
+            "chrome",
+            "Minh Anh",
+            true
+        ));
+        assert!(reply_destination_matches(
+            "chrome.exe",
+            "minh anh | messenger - chrome",
+            "messenger",
+            "chrome",
+            "Minh Anh",
+            true
+        ));
+    }
+
+    #[test]
+    fn reply_rejects_ambiguous_app_and_recipient() {
+        assert!(!reply_destination_matches(
+            "zalo.exe", "zalo", "zalo", "zalo", "Zalo", true
+        ));
+        assert!(!reply_destination_matches(
+            "chrome.exe",
+            "minh | messenger help - chrome",
+            "messenger",
+            "chrome",
+            "Minh",
+            true
+        ));
+        assert!(!reply_destination_matches(
+            "chrome.exe",
+            "minh - chrome",
+            "chrome",
+            "chrome",
+            "Minh",
+            true
+        ));
+        assert!(reply_destination_matches(
+            "chrome.exe",
+            "minh | whatsapp web - chrome",
+            "whatsapp",
+            "chrome",
+            "Minh",
+            true
+        ));
+    }
+
+    #[test]
+    fn unicode_batches_keep_surrogates_together() {
+        let mut lengths = Vec::new();
+        assert!(send_unicode_text(
+            &format!("{}🙂", "a".repeat(31)),
+            false,
+            || true,
+            |batch| {
+                lengths.push(batch.len());
+                batch.len()
+            }
+        ));
+        assert_eq!(lengths, [62, 4]);
+    }
+
+    #[test]
+    fn partial_input_or_focus_change_prevents_enter() {
+        use std::cell::Cell;
+        let n = Cell::new(0);
+        assert!(!send_unicode_text(
+            "Xin chào",
+            true,
+            || true,
+            |batch| {
+                n.set(n.get() + 1);
+                batch.len() - 1
+            }
+        ));
+        assert_eq!(n.get(), 1);
+        n.set(0);
+        assert!(!send_unicode_text(
+            "Chào",
+            true,
+            || n.get() == 0,
+            |batch| {
+                n.set(n.get() + 1);
+                batch.len()
+            }
+        ));
+        assert_eq!(n.get(), 1);
+    }
+}
+
+/// Tắt banner góc phải mặc định của Windows (`ShowBanner = 0`) cho `aumid` để tránh hiện đúp,
+/// đồng thời sao lưu giá trị cũ vào `backup` (`-1` nếu trước đó chưa có giá trị).
+pub fn suppress_windows_banner(aumid: &str, backup: &mut HashMap<String, i32>) -> bool {
+    let clean = aumid.trim();
+    if clean.is_empty() || clean.contains('\0') {
+        return false;
+    }
+    let sub_path =
+        format!("Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\{clean}");
+    let wide_sub: Vec<u16> = sub_path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide_sub.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_READ | KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut changed = false;
+        let mut cur_val: u32 = 0;
+        let mut cur_sz = std::mem::size_of::<u32>() as u32;
+        let has_val = RegQueryValueExW(
+            hkey,
+            w!("ShowBanner"),
+            None,
+            None,
+            Some(&mut cur_val as *mut u32 as *mut u8),
+            Some(&mut cur_sz),
+        )
+        .is_ok();
+
+        if !backup.contains_key(clean) {
+            backup.insert(clean.to_string(), if has_val { cur_val as i32 } else { -1 });
+            changed = true;
+        }
+        if !has_val || cur_val != 0 {
+            let zero: u32 = 0;
+            let bytes = std::slice::from_raw_parts(
+                &zero as *const u32 as *const u8,
+                std::mem::size_of::<u32>(),
+            );
+            let _ = RegSetValueExW(hkey, w!("ShowBanner"), 0, REG_DWORD, Some(bytes));
+        }
+        let _ = RegCloseKey(hkey);
+        changed
+    }
+}
+
+/// Khôi phục lại `ShowBanner` gốc cho toàn bộ các app đã lưu trong `backup`.
+pub fn restore_windows_banners(backup: &mut HashMap<String, i32>) {
+    // Giữ bản sao nếu Windows từ chối ghi để thử lại ở lần khởi động sau.
+    backup.retain(|aumid, prev| {
+        let sub_path = format!(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\{aumid}"
+        );
+        let wide_sub: Vec<u16> = sub_path.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide_sub.as_ptr()),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+            .is_ok()
+            {
+                let status = if *prev < 0 {
+                    RegDeleteValueW(hkey, w!("ShowBanner"))
+                } else {
+                    let val = *prev as u32;
+                    let bytes = std::slice::from_raw_parts(
+                        &val as *const u32 as *const u8,
+                        std::mem::size_of::<u32>(),
+                    );
+                    RegSetValueExW(hkey, w!("ShowBanner"), 0, REG_DWORD, Some(bytes))
+                };
+                let _ = RegCloseKey(hkey);
+                return status.is_err()
+                    && status != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+            }
+        }
+        true
+    });
+}
+
+pub fn default_notes_path() -> PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    let docs = home.join("Documents");
+    if docs.is_dir() {
+        docs.join("DynamicIsland_Notes.md")
+    } else {
+        home.join("DynamicIsland_Notes.md")
+    }
+}
+
+pub fn resolve_notes_path(custom_path: &str) -> PathBuf {
+    let trimmed = custom_path.trim();
+    if trimmed.is_empty() {
+        default_notes_path()
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+pub fn append_quick_note(custom_path: &str, text: &str) -> Result<PathBuf, String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return Err("Empty note".to_string());
+    }
+    let path = resolve_notes_path(custom_path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let st = unsafe { GetLocalTime() };
+    let line = format!(
+        "- [{:04}-{:02}-{:02} {:02}:{:02}] {}\n",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, clean
+    );
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    file.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 #[implement(IDropSource)]
@@ -765,203 +1142,29 @@ fn file_drag_object(path: &str) -> windows::core::Result<IDataObject> {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
-        // The filesystem handler supplies CF_HDROP to Explorer and attachment targets.
         item.BindToHandler(None, &BHID_DataObject)
     }
 }
 
-/// Initiates a native Windows Shell OLE drag-and-drop operation for a pinned file so users can
-/// drag files out of the Island File Shelf straight into Discord, Zalo, Chrome, or Explorer.
+/// Kéo-thả tệp trực tiếp từ khung Tìm tài liệu sang Zalo, Chrome, Discord hoặc Explorer.
 pub fn start_file_drag_out(path: &str) -> bool {
     if path.trim().is_empty() || !std::path::Path::new(path).exists() {
         return false;
     }
-    let Ok(obj) = file_drag_object(path) else {
-        return false;
-    };
     unsafe {
-        let src: IDropSource = ShelfDropSource.into();
-        let mut effect = DROPEFFECT(0);
-        let hr = DoDragDrop(&obj, &src, DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
-        hr == DRAGDROP_S_DROP || hr == S_OK
-    }
-}
-
-pub fn start_system_monitor(
-    hwnd_raw: isize,
-    msg_id: u32,
-    initially_sys_stats: bool,
-    initially_battery: bool,
-    initially_privacy: bool,
-) -> SystemController {
-    let latest = Arc::new(Mutex::new(SystemStats::default()));
-    let wake_event = Arc::new(WakeEvent::new().expect("CreateEventW failed"));
-    let active_flag = Arc::new(AtomicBool::new(initially_sys_stats));
-    let battery_flag = Arc::new(AtomicBool::new(initially_battery));
-    let privacy_flag = Arc::new(AtomicBool::new(initially_privacy));
-
-    let latest_ref = latest.clone();
-    let wake_ref = wake_event.clone();
-    let active_ref = active_flag.clone();
-    let battery_ref = battery_flag.clone();
-    let privacy_ref = privacy_flag.clone();
-
-    let _ = std::thread::Builder::new()
-        .name("sys-monitor".to_string())
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let mut sampler = CpuSampler::default();
-            let mut audio_enum: Option<IMMDeviceEnumerator> = None;
-            let mut audio_enum_tried = false;
-            let mut reg_watcher: Option<ConsentRegWatcher> = None;
-            let mut last: Option<SystemStats> = None;
-            let mut last_priv_at: Option<std::time::Instant> = None;
-            let mut last_bat_at: Option<std::time::Instant> = None;
-            let mut cached_power = (false, 100u8, true);
-            let mut cached_priv = (false, false);
-            let mut prev_want_sys = false;
-            let mut force_priv = true;
-            let mut force_bat = true;
-
-            loop {
-                let want_sys = active_ref.load(Ordering::Relaxed);
-                let want_bat = battery_ref.load(Ordering::Relaxed);
-                let want_priv = privacy_ref.load(Ordering::Relaxed);
-
-                if !want_sys && prev_want_sys {
-                    sampler = CpuSampler::default();
-                }
-                prev_want_sys = want_sys;
-
-                if want_priv {
-                    if !audio_enum_tried {
-                        audio_enum_tried = true;
-                        audio_enum = unsafe {
-                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()
-                        };
-                    }
-                    if reg_watcher.is_none() {
-                        reg_watcher = ConsentRegWatcher::new();
-                        force_priv = true;
-                    }
-                } else {
-                    reg_watcher = None;
-                    cached_priv = (false, false);
-                    last_priv_at = None;
-                }
-
-                if want_sys || want_bat || want_priv {
-                    let now = std::time::Instant::now();
-                    let (has_battery, battery_percent, is_charging) = if want_bat || want_sys {
-                        let bat_due = force_bat
-                            || last_bat_at
-                                .map(|t| now.duration_since(t) >= std::time::Duration::from_secs(30))
-                                .unwrap_or(true);
-                        if bat_due {
-                            cached_power = read_power();
-                            last_bat_at = Some(now);
-                            force_bat = false;
-                        }
-                        cached_power
-                    } else {
-                        (false, 100, true)
-                    };
-                    let (cpu_percent, ram_percent, ram_used_gb, ram_total_gb) = if want_sys {
-                        let cpu = sampler.sample_percent();
-                        let (rp, ru, rt) = read_memory();
-                        (cpu, rp, ru, rt)
-                    } else {
-                        (0, 0, 0.0, 0.0)
-                    };
-                    let (camera_active, mic_active) = if want_priv {
-                        let priv_interval = if reg_watcher.is_some() { 15 } else { 3 };
-                        let priv_due = force_priv
-                            || last_priv_at
-                                .map(|t| {
-                                    now.duration_since(t)
-                                        >= std::time::Duration::from_secs(priv_interval)
-                                })
-                                .unwrap_or(true);
-                        if priv_due {
-                            cached_priv = read_privacy_dots(&audio_enum);
-                            last_priv_at = Some(now);
-                            force_priv = false;
-                        }
-                        cached_priv
-                    } else {
-                        (false, false)
-                    };
-
-                    let stats = SystemStats {
-                        has_battery,
-                        battery_percent,
-                        is_charging,
-                        cpu_percent,
-                        ram_percent,
-                        ram_used_gb,
-                        ram_total_gb,
-                        camera_active,
-                        mic_active,
-                    };
-                    if last.as_ref() != Some(&stats) {
-                        last = Some(stats.clone());
-                        if let Ok(mut g) = latest_ref.lock() {
-                            *g = stats;
-                        }
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                msg_id,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-
-                // Event-driven kernel wait!
-                let wait_ms: u32 = if want_sys {
-                    1_400
-                } else if want_priv {
-                    if reg_watcher.is_some() { 15_000 } else { 3_000 }
-                } else if want_bat {
-                    60_000
-                } else {
-                    INFINITE
-                };
-
-                unsafe {
-                    if let Some(ref watcher) = reg_watcher {
-                        let handles = [wake_ref.raw(), watcher.event_handle()];
-                        let res = WaitForMultipleObjects(&handles, false, wait_ms);
-                        if res.0 == 0 {
-                            force_bat = true;
-                            force_priv = true;
-                        } else if res.0 == 1 {
-                            watcher.rearm();
-                            force_priv = true;
-                        }
-                    } else {
-                        let handles = [wake_ref.raw()];
-                        let res = WaitForMultipleObjects(&handles, false, wait_ms);
-                        if res.0 == 0 {
-                            force_bat = true;
-                            force_priv = true;
-                        }
-                    }
-                }
-            }
-        });
-
-    SystemController {
-        latest,
-        wake_event,
-        active_flag,
-        battery_flag,
-        privacy_flag,
+        let ole_ok = OleInitialize(None).is_ok();
+        let res = if let Ok(obj) = file_drag_object(path) {
+            let src: IDropSource = ShelfDropSource.into();
+            let mut effect = DROPEFFECT(0);
+            let hr = DoDragDrop(&obj, &src, DROPEFFECT_COPY | DROPEFFECT_LINK, &mut effect);
+            hr == DRAGDROP_S_DROP || hr == S_OK
+        } else {
+            false
+        };
+        if ole_ok {
+            OleUninitialize();
+        }
+        res
     }
 }
 

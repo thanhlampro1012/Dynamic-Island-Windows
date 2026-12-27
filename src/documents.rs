@@ -52,6 +52,36 @@ mod tests {
     }
 
     #[test]
+    fn accent_hint_is_limited_to_the_same_phrase_and_filter() {
+        let previous = ("Cơ sở dữ liệu".to_string(), "ext:pdf".to_string());
+        assert_eq!(
+            accent_hint(&previous, "CO SO DU LIEU", "ext:pdf"),
+            Some("Cơ sở dữ liệu")
+        );
+        assert_eq!(accent_hint(&previous, "co so du lieu", "ext:docx"), None);
+        assert_eq!(accent_hint(&previous, "co so", "ext:pdf"), None);
+        assert_eq!(accent_hint(&previous, "cơ sở dữ liệu", "ext:pdf"), None);
+        assert_eq!(accent_hint(&("bản".into(), "".into()), "ban", ""), None);
+    }
+
+    #[test]
+    fn known_install_cli_paths_checks_standard_windows_dirs() {
+        let paths = known_install_cli_paths(
+            Some(PathBuf::from(r"C:\Users\demo\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+            Some(PathBuf::from(r"C:\Program Files (x86)")),
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from(r"C:\Users\demo\AppData\Local\Programs\Kensaku\kensaku-cli.exe"),
+                PathBuf::from(r"C:\Program Files\Kensaku\kensaku-cli.exe"),
+                PathBuf::from(r"C:\Program Files (x86)\Kensaku\kensaku-cli.exe"),
+            ]
+        );
+    }
+
+    #[test]
     #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
     fn indexed_pdf_via_stdio() {
         let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
@@ -97,7 +127,7 @@ pub struct Panel {
     pub stale: bool,
     pub pressed: Option<(PathBuf, f32, f32)>,
     pub dragging: bool,
-    pub input_paint_started:Option<std::time::Instant>,
+    pub input_paint_started: Option<std::time::Instant>,
     pub search_started: Option<std::time::Instant>,
     pub help: Option<bool>,
     pub opened: Option<std::time::Instant>,
@@ -195,6 +225,22 @@ struct Client {
     lines: Receiver<String>,
     id: u64,
     timeout: Duration,
+    last_accented: Option<AccentMatches>,
+}
+
+// Chỉ giữ ba đường dẫn trong phiên MCP. Đọc và xác minh lại trước khi hiển thị.
+struct AccentMatches {
+    key: (String, String),
+    files: Vec<(PathBuf, u64)>,
+}
+
+fn accent_hint<'a>(previous: &'a (String, String), query: &str, scope: &str) -> Option<&'a str> {
+    (scope == previous.1
+        && query.is_ascii()
+        && query.split_whitespace().nth(1).is_some()
+        && query.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ')
+        && folded(&previous.0) == folded(query))
+    .then_some(previous.0.as_str())
 }
 
 impl Drop for Client {
@@ -204,9 +250,28 @@ impl Drop for Client {
     }
 }
 
+fn known_install_cli_paths(
+    local_app_data: Option<PathBuf>,
+    program_files: Option<PathBuf>,
+    program_files_x86: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(3);
+    if let Some(dir) = local_app_data.filter(|p| p.is_absolute()) {
+        out.push(dir.join("Programs").join("Kensaku").join("kensaku-cli.exe"));
+    }
+    if let Some(dir) = program_files.filter(|p| p.is_absolute()) {
+        out.push(dir.join("Kensaku").join("kensaku-cli.exe"));
+    }
+    if let Some(dir) = program_files_x86.filter(|p| p.is_absolute()) {
+        out.push(dir.join("Kensaku").join("kensaku-cli.exe"));
+    }
+    out
+}
+
 fn cli_path() -> Option<PathBuf> {
     env::var_os("KENSAKU_CLI")
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file())
         .or_else(|| {
             Some(env::current_exe().ok()?.with_file_name("kensaku-cli.exe")).filter(|p| p.is_file())
         })
@@ -215,6 +280,15 @@ fn cli_path() -> Option<PathBuf> {
                 .filter(|p| p.is_absolute())
                 .map(|p| p.join("kensaku-cli.exe"))
                 .find(|p| p.is_file())
+        })
+        .or_else(|| {
+            known_install_cli_paths(
+                env::var_os("LOCALAPPDATA").map(PathBuf::from),
+                env::var_os("ProgramFiles").map(PathBuf::from),
+                env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+            )
+            .into_iter()
+            .find(|p| p.is_file())
         })
         .filter(|p| p.is_absolute())
 }
@@ -258,6 +332,7 @@ impl Client {
             lines,
             id: 0,
             timeout,
+            last_accented: None,
         };
         client.rpc("initialize", json!({"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"DynamicIsland","version":"1"}}))?;
         writeln!(
@@ -358,6 +433,33 @@ impl Client {
         publish: impl Fn(&[Hit]),
     ) -> Result<Vec<Hit>, String> {
         let mut hits = self.hits(query, scope, 6, &current)?;
+        let hint = self.last_accented.as_ref().and_then(|p| {
+            accent_hint(&p.key, query, scope).map(|q| (q.to_owned(), p.files.clone()))
+        });
+        if let Some((phrase, files)) = hint {
+            // Chừa ít nhất ba vị trí cho kết quả gốc khi cả hai cách viết đều có dữ liệu.
+            let mut verified = Vec::new();
+            let needle = phrase.to_lowercase();
+            for (path, modified) in files {
+                if !current() {
+                    return Ok(vec![]);
+                }
+                let snippet = self.excerpt(&path, &phrase, 128).ok();
+                if snippet
+                    .as_ref()
+                    .is_some_and(|s| s.to_lowercase().contains(&needle))
+                {
+                    verified.push(Hit {
+                        path,
+                        modified,
+                        snippet,
+                    });
+                }
+            }
+            hits.retain(|h| !verified.iter().any(|a| a.path == h.path));
+            verified.extend(hits.into_iter().take(6 - verified.len()));
+            hits = verified;
+        }
         if !hits.is_empty() && current() {
             publish(&hits);
         }
@@ -371,6 +473,25 @@ impl Client {
                 if current() {
                     publish(&hits);
                 }
+            }
+        }
+        if current() && !query.is_ascii() && query.split_whitespace().nth(1).is_some() {
+            let needle = query.to_lowercase();
+            let files: Vec<_> = hits
+                .iter()
+                .filter(|h| {
+                    h.snippet
+                        .as_ref()
+                        .is_some_and(|s| s.to_lowercase().contains(&needle))
+                })
+                .take(3)
+                .map(|h| (h.path.clone(), h.modified))
+                .collect();
+            if !files.is_empty() {
+                self.last_accented = Some(AccentMatches {
+                    key: (query.to_owned(), scope.to_owned()),
+                    files,
+                });
             }
         }
         if hits.len() == 6 || !current() {

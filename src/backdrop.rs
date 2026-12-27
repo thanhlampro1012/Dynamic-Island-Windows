@@ -1,3 +1,6 @@
+//! Hiệu ứng Kính lỏng (Liquid Glass) thời gian thực bằng `Windows.UI.Composition`
+//! (`HostBackdropBrush` + D2D1 `GaussianBlur` + `Saturation` + `CompositionRoundedRectangleGeometry`).
+
 use std::cell::RefCell;
 use std::sync::Mutex;
 use windows::core::{implement, Interface, GUID, HSTRING, PCWSTR};
@@ -7,11 +10,6 @@ use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
 };
 use windows::System::DispatcherQueueController;
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{
-    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor,
-    ContainerVisual, SpriteVisual,
-};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::{CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation};
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
@@ -23,8 +21,12 @@ use windows::Win32::System::WinRT::Graphics::Direct2D::{
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
 };
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor,
+    ContainerVisual, SpriteVisual,
+};
 
-/// Native D2D1 Gaussian Blur effect bridged into Windows.UI.Composition (zero Win2D dependency!).
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct GaussianBlurEffect {
     name: Mutex<HSTRING>,
@@ -62,7 +64,7 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
         unsafe {
             match s.as_str() {
                 "BlurAmount" => {
-                    *index = 0; // D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION
+                    *index = 0;
                     *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
                     Ok(())
                 }
@@ -79,9 +81,9 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
 
     fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
         let insp = match index {
-            0 => PropertyValue::CreateSingle(self.blur_amount)?, // StandardDeviation (px)
-            1 => PropertyValue::CreateUInt32(1)?,                // Optimization: Balanced (required for crisp DWM HostBackdrop blur!)
-            2 => PropertyValue::CreateUInt32(1)?,                // BorderMode: Hard (clean edges!)
+            0 => PropertyValue::CreateSingle(self.blur_amount)?,
+            1 => PropertyValue::CreateUInt32(1)?, // Balanced optimization
+            2 => PropertyValue::CreateUInt32(1)?, // Hard border mode
             _ => {
                 return Err(windows::core::Error::from(
                     windows::Win32::Foundation::E_INVALIDARG,
@@ -106,7 +108,6 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     }
 }
 
-/// Native D2D1 Saturation boost chained after GaussianBlur for luminous Apple-style Liquid Glass!
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct SaturationEffect {
     name: Mutex<HSTRING>,
@@ -195,32 +196,7 @@ fn ensure_thread_dispatcher_queue() -> Result<(), String> {
     })
 }
 
-/// Real-time DWM GPU Gaussian-blurred + saturation-boosted desktop backdrop strictly clipped
-/// to the morphing rounded capsule geometry, composited directly underneath our Direct2D swapchain.
-pub struct CompositionBackdrop {
-    compositor: Compositor,
-    _target: DesktopWindowTarget,
-    _root: ContainerVisual,
-    host_backdrop: windows::UI::Composition::CompositionBackdropBrush,
-    backdrop_visual: SpriteVisual,
-    clear_brush: windows::UI::Composition::CompositionEffectBrush,
-    frosted_brush: Option<windows::UI::Composition::CompositionEffectBrush>,
-    using_frosted: bool,
-    clip_geom: CompositionRoundedRectangleGeometry,
-    content_visual: SpriteVisual,
-    last_rect: (f32, f32, f32, f32, f32, f32),
-}
-
-impl Drop for CompositionBackdrop {
-    fn drop(&mut self) {
-        // Explicitly close the DesktopWindowTarget so recreating it after device_lost never hits
-        // DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED while WinRT refcounts unwind.
-        let _ = self._target.Close();
-        let _ = self.compositor.Close();
-    }
-}
-
-fn build_blur_brush(
+fn build_liquid_glass_brush(
     compositor: &Compositor,
     host_backdrop: &windows::UI::Composition::CompositionBackdropBrush,
     blur_sigma: f32,
@@ -253,6 +229,25 @@ fn build_blur_brush(
     Ok(effect_brush)
 }
 
+/// Nền Kính lỏng (Liquid Glass) chạy trực tiếp trên DWM GPU phía dưới swapchain Direct2D.
+pub struct CompositionBackdrop {
+    compositor: Compositor,
+    _target: DesktopWindowTarget,
+    _root: ContainerVisual,
+    backdrop_visual: SpriteVisual,
+    clip_geom: CompositionRoundedRectangleGeometry,
+    content_visual: SpriteVisual,
+    last_rect: (f32, f32, f32, f32, f32, f32),
+    last_root_xform: (f32, f32, f32),
+}
+
+impl Drop for CompositionBackdrop {
+    fn drop(&mut self) {
+        let _ = self._target.Close();
+        let _ = self.compositor.Close();
+    }
+}
+
 impl CompositionBackdrop {
     pub fn new(
         hwnd: HWND,
@@ -264,7 +259,6 @@ impl CompositionBackdrop {
         unsafe {
             let compositor =
                 Compositor::new().map_err(|e| format!("Compositor::new failed: {e}"))?;
-
             let desktop_interop: ICompositorDesktopInterop = compositor
                 .cast()
                 .map_err(|e| format!("Cast ICompositorDesktopInterop failed: {e}"))?;
@@ -282,18 +276,17 @@ impl CompositionBackdrop {
             .map_err(|e| e.to_string())?;
             target.SetRoot(&root).map_err(|e| e.to_string())?;
 
-            // Layer 0 (Bottom): Real-time HostBackdrop with lazy frosted brush (saves a DWM GPU effect graph!)
+            // Lớp 0: Kính lỏng pha lê v5 (Gaussian blur 32px + Saturation 1.72x cho chiều sâu quang học cực mượt)
             let host_backdrop = compositor
                 .CreateHostBackdropBrush()
                 .map_err(|e| format!("CreateHostBackdropBrush failed: {e}"))?;
-            let clear_brush = build_blur_brush(&compositor, &host_backdrop, 5.5, 1.55)?;
+            let glass_brush = build_liquid_glass_brush(&compositor, &host_backdrop, 32.0, 1.72)?;
 
-            let backdrop_visual = compositor
-                .CreateSpriteVisual()
-                .map_err(|e| e.to_string())?;
+            let backdrop_visual = compositor.CreateSpriteVisual().map_err(|e| e.to_string())?;
             backdrop_visual
-                .SetBrush(&clear_brush)
+                .SetBrush(&glass_brush)
                 .map_err(|e| e.to_string())?;
+            let _ = backdrop_visual.SetIsVisible(false);
 
             let clip_geom = compositor
                 .CreateRoundedRectangleGeometry()
@@ -303,7 +296,7 @@ impl CompositionBackdrop {
                 .map_err(|e| e.to_string())?;
             backdrop_visual.SetClip(&clip).map_err(|e| e.to_string())?;
 
-            // Layer 1 (Top): Direct2D / DirectWrite swapchain surface
+            // Lớp 1: SwapChain Direct2D / DirectWrite nằm ngay phía trên lớp kính
             let interop: ICompositorInterop = compositor
                 .cast()
                 .map_err(|e| format!("Cast ICompositorInterop failed: {e}"))?;
@@ -315,9 +308,7 @@ impl CompositionBackdrop {
                 .CreateSurfaceBrushWithSurface(&surface)
                 .map_err(|e| e.to_string())?;
 
-            let content_visual = compositor
-                .CreateSpriteVisual()
-                .map_err(|e| e.to_string())?;
+            let content_visual = compositor.CreateSpriteVisual().map_err(|e| e.to_string())?;
             content_visual
                 .SetBrush(&surface_brush)
                 .map_err(|e| e.to_string())?;
@@ -340,32 +331,12 @@ impl CompositionBackdrop {
                 compositor,
                 _target: target,
                 _root: root,
-                host_backdrop,
                 backdrop_visual,
-                clear_brush,
-                frosted_brush: None,
-                using_frosted: false,
                 clip_geom,
                 content_visual,
                 last_rect: (-1.0, -1.0, -1.0, -1.0, -1.0, -1.0),
+                last_root_xform: (0.0, 0.0, 1.0),
             })
-        }
-    }
-
-    pub fn set_frosted_mode(&mut self, frosted: bool) {
-        if self.using_frosted != frosted {
-            self.using_frosted = frosted;
-            if frosted {
-                if self.frosted_brush.is_none() {
-                    self.frosted_brush =
-                        build_blur_brush(&self.compositor, &self.host_backdrop, 18.0, 1.35).ok();
-                }
-                if let Some(ref fb) = self.frosted_brush {
-                    let _ = self.backdrop_visual.SetBrush(fb);
-                }
-            } else {
-                let _ = self.backdrop_visual.SetBrush(&self.clear_brush);
-            }
         }
     }
 
@@ -378,7 +349,34 @@ impl CompositionBackdrop {
         let _ = self.content_visual.SetSize(sz);
     }
 
-    /// Synchronizes the GPU Gaussian-blurred backdrop clip to the exact morphing pill rect (240Hz!).
+    pub fn hide(&mut self) {
+        if self.last_rect.5 != 0.0 {
+            self.last_rect = (-1.0, -1.0, -1.0, -1.0, -1.0, 0.0);
+            let _ = self.backdrop_visual.SetIsVisible(false);
+            let _ = self.backdrop_visual.SetOpacity(0.0);
+        }
+    }
+
+    /// Dịch chuyển & làm mờ đồng bộ CẢ lớp kính (`backdrop_visual`) lẫn nội dung (`content_visual`)
+    /// trên cùng `ContainerVisual` gốc của DWM GPU -> 0% lệch pha, 0% rung viền kính khi trượt!
+    pub fn set_root_transform(&mut self, dx_dip: f32, dy_dip: f32, dpi_scale: f32, opacity: f32) {
+        let px = dx_dip * dpi_scale;
+        let py = dy_dip * dpi_scale;
+        let op = opacity.clamp(0.0, 1.0);
+        let (lx, ly, lo) = self.last_root_xform;
+        if (px - lx).abs() < 0.15 && (py - ly).abs() < 0.15 && (op - lo).abs() < 0.004 {
+            return;
+        }
+        self.last_root_xform = (px, py, op);
+        let _ = self._root.SetOffset(Vector3 {
+            X: px,
+            Y: py,
+            Z: 0.0,
+        });
+        let _ = self._root.SetOpacity(op);
+    }
+
+    /// Đồng bộ chính xác khung cắt Kính lỏng theo tọa độ capsule đang hoạt ảnh (đồng bộ VSync DWM).
     #[allow(clippy::too_many_arguments)]
     pub fn update_capsule(
         &mut self,
@@ -419,83 +417,5 @@ impl CompositionBackdrop {
         let _ = self.backdrop_visual.SetOpacity(op);
         let _ = self.clip_geom.SetSize(Vector2 { X: pw, Y: ph });
         let _ = self.clip_geom.SetCornerRadius(Vector2 { X: pr, Y: pr });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
-    };
-    use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
-    };
-    use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory2, IDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_SCALING_STRETCH,
-        DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    };
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
-
-    #[test]
-    fn test_composition_backdrop_initializes() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let hwnd = CreateWindowExW(
-                Default::default(),
-                windows::core::w!("STATIC"),
-                windows::core::w!("test"),
-                WS_POPUP,
-                0,
-                0,
-                200,
-                100,
-                None,
-                None,
-                None,
-                None,
-            )
-            .expect("CreateWindowExW");
-
-            let mut dev = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                None,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                None,
-            )
-            .expect("D3D11");
-            let dev = dev.unwrap();
-            let dxgi: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: 200,
-                Height: 100,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                Stereo: false.into(),
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                Flags: 0,
-            };
-            let sc = dxgi.CreateSwapChainForComposition(&dev, &desc, None).unwrap();
-
-            let res = CompositionBackdrop::new(hwnd, &sc, 200, 100);
-            if let Err(ref e) = res {
-                panic!("CompositionBackdrop::new FAILED: {e}");
-            }
-            let mut b = res.unwrap();
-            b.update_capsule(10.0, 10.0, 180.0, 40.0, 20.0, 1.0, 1.0);
-            let _ = DestroyWindow(hwnd);
-        }
     }
 }

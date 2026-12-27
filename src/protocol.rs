@@ -4,8 +4,9 @@ pub const MAGIC: usize = 0x5057_4845; // "PWHE"
 pub const MAX_BYTES: usize = 16 * 1024;
 /// Thời gian tối đa được phép "tạm bỏ qua clipboard" cho 1 yêu cầu.
 pub const MAX_QUIET_MS: u64 = 5_000;
-const MAX_TITLE: usize = 60;
-const MAX_BODY: usize = 160;
+const MAX_TITLE: usize = 84;
+const MAX_BODY: usize = 280;
+const MAX_SHORT: usize = 32;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -16,12 +17,23 @@ struct Wire {
     title: String,
     body: String,
     ms: u64,
+    group: String,
+    tag: String,
+    color: String,
+    badge: String,
+    target: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    /// Hiện thông báo của PieWheel trên HUD.
+    /// Hiện thông báo trên khay thông báo góc dưới-phải (PieWheel, Antigravity, Claude Code, Codex...).
     Notify {
+        app: String,
+        group: String,
+        tag: String,
+        color: String,
+        badge: String,
+        target: String,
         title: String,
         body: String,
         error: bool,
@@ -30,11 +42,11 @@ pub enum Msg {
     ClipQuiet {
         ms: u64,
     },
-    /// Mở ô Ghi chú nhanh & Hẹn giờ (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
+    /// Mở ô Ghi chú nhanh (thay cho phím tắt toàn máy Ctrl+Shift+N cũ).
     QuickCapture,
     Prewarm,
     DocumentSearch(String, Option<String>),
-    /// Tắt / bật micro toàn máy (thay cho Ctrl+Shift+M cũ).
+    /// Tắt / bật micro toàn máy (giao cho MuBar).
     MicMute,
 }
 
@@ -72,6 +84,12 @@ pub fn parse(bytes: &[u8]) -> Option<Msg> {
                 return None;
             }
             Some(Msg::Notify {
+                app: one_line(&w.app, MAX_SHORT),
+                group: one_line(&w.group, MAX_SHORT),
+                tag: one_line(&w.tag, MAX_SHORT),
+                color: one_line(&w.color, 16),
+                badge: one_line(&w.badge, 4),
+                target: one_line(&w.target, MAX_SHORT),
                 title,
                 body,
                 error: w.kind == "error",
@@ -147,6 +165,12 @@ mod tests {
         assert_eq!(
             m,
             Some(Msg::Notify {
+                app: "PieWheel".into(),
+                group: String::new(),
+                tag: String::new(),
+                color: String::new(),
+                badge: String::new(),
+                target: String::new(),
                 title: "Nộp bài".into(),
                 body: "Đã nộp Lab3 · Bài cũ đã cất vào _DaNop/".into(),
                 error: false,
@@ -154,6 +178,24 @@ mod tests {
         );
         let m = parse(r#"{"v":1,"kind":"error","title":"Lỗi"}"#.as_bytes()).unwrap();
         assert!(matches!(m, Msg::Notify { error: true, .. }));
+        let ai = parse(
+            r##"{"v":1,"app":"Claude Code","group":"claude","tag":"abc123","color":"#D97757","badge":"CC","target":"antigravity","kind":"info","title":"Cần cấp quyền","body":"Chạy pytest"}"##
+                .as_bytes(),
+        );
+        assert_eq!(
+            ai,
+            Some(Msg::Notify {
+                app: "Claude Code".into(),
+                group: "claude".into(),
+                tag: "abc123".into(),
+                color: "#D97757".into(),
+                badge: "CC".into(),
+                target: "antigravity".into(),
+                title: "Cần cấp quyền".into(),
+                body: "Chạy pytest".into(),
+                error: false,
+            })
+        );
     }
 
     #[test]

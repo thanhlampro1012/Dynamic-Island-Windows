@@ -1,21 +1,20 @@
+use crate::app_icons;
 use crate::backdrop::CompositionBackdrop;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::{Interface, PCWSTR};
-use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateDevice, ID2D1Bitmap, ID2D1Bitmap1, ID2D1BitmapBrush, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Factory, ID2D1Factory1, ID2D1GradientStopCollection, ID2D1LinearGradientBrush,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
+    ID2D1GradientStopCollection, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
@@ -32,31 +31,20 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
-    IDWriteInMemoryFontFileLoader, IDWriteTextFormat, IDWriteTextLayout,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_FONT_WEIGHT, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
-    DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    DXGI_CREATE_FACTORY_FLAGS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeMedianCut,
-    WICDecodeMetadataCacheOnDemand,
-};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-
-static FONT_INTER: &[u8] = include_bytes!("../fonts/Inter.ttf");
-static FONT_JAKARTA: &[u8] = include_bytes!("../fonts/PlusJakartaSans.ttf");
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rgba {
@@ -82,7 +70,7 @@ impl Rgba {
 
     pub fn from_hex(hex: &str, a: f32) -> Self {
         let s = hex.trim().trim_start_matches('#');
-        if s.len() == 6 {
+        if s.len() == 6 && s.is_ascii() && s.bytes().all(|b| b.is_ascii_hexdigit()) {
             let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(56);
             let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(189);
             let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(248);
@@ -103,162 +91,55 @@ impl Rgba {
             a: self.a.clamp(0.0, 1.0),
         }
     }
-
-    pub fn rgb_key(self) -> u32 {
-        let r = (self.r.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let g = (self.g.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let b = (self.b.clamp(0.0, 1.0) * 255.0).round() as u32;
-        (r << 16) | (g << 8) | b
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     Left,
     Center,
-    Right,
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum FontFamilyKey {
-    Segoe,
-    Inter,
-    Jakarta,
-    Custom(String),
-}
-
-impl FontFamilyKey {
-    fn from_name(family: &str) -> Self {
-        let trimmed = family.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Segoe UI Variable Text") {
-            Self::Segoe
-        } else if trimmed.eq_ignore_ascii_case("Inter") {
-            Self::Inter
-        } else if trimmed.eq_ignore_ascii_case("Plus Jakarta Sans") {
-            Self::Jakarta
-        } else {
-            Self::Custom(trimmed.to_string())
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        match self {
-            Self::Segoe => "Segoe UI Variable Text",
-            Self::Inter => "Inter",
-            Self::Jakarta => "Plus Jakarta Sans",
-            Self::Custom(s) => s.as_str(),
-        }
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct TextFormatKey {
-    family: FontFamilyKey,
+    family: String,
     size_tenths: u32,
     weight: u16,
     align: TextAlign,
-    wrap: bool,
 }
 
-/// GPU-resident decoded album art with pre-built `ID2D1BitmapBrush`es for single-pass
-/// rounded-rect drawing (ZERO `PushLayer`/`PopLayer` offscreen render targets!).
-pub struct DecodedArt {
-    pub art_brush: ID2D1BitmapBrush,
-    pub backdrop_brush: Option<ID2D1BitmapBrush>,
-    pub backdrop_w: f32,
-    pub backdrop_h: f32,
-    pub content_rect: D2D_RECT_F,
-    pub tint: Rgba,
-    /// True when the image is a square icon with transparent corners (e.g. Chrome/Edge fallback logo).
-    pub is_placeholder_icon: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CapsuleStopKey {
-    preset_id: u8,
-    alpha_q: u8,
-    spec_q: u8,
-    is_studio: bool,
-    has_live_blur: bool,
-    tint_rgb: u32,
-}
-
-/// Cached Direct2D gradient BRUSHES reused across 240Hz frames (ZERO per-frame COM allocs!).
-/// Each frame only mutates brush start/end/center/radius in-place.
-struct CapsuleBrushCache {
-    key: CapsuleStopKey,
-    base: Option<ID2D1LinearGradientBrush>,
-    scrim: Option<ID2D1LinearGradientBrush>,
-    sheen: Option<ID2D1RadialGradientBrush>,
-    caustic: Option<ID2D1RadialGradientBrush>,
-    cap_fresnel: Option<ID2D1RadialGradientBrush>,
-    inner_bevel: Option<ID2D1LinearGradientBrush>,
-    rim: Option<ID2D1LinearGradientBrush>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct GlassBtnKey {
-    is_circle: bool,
-    hovered: bool,
-    active: bool,
-    primary: bool,
-    accent_rgb: u32,
-}
-
-struct GlassPanelCache {
-    tint_rgb: u32,
-    spec_q: u8,
-    github_dimmed: bool,
-    body: Option<ID2D1LinearGradientBrush>,
-    sheen: Option<ID2D1RadialGradientBrush>,
-    caustic: Option<ID2D1RadialGradientBrush>,
-    bevel: Option<ID2D1LinearGradientBrush>,
-    rim: Option<ID2D1LinearGradientBrush>,
-}
-
+/// Renderer Direct2D/DirectComposition tối giản (0 WinRT, 0 WIC): chỉ tạo khi cần hiện UI và tự giải phóng sau 10s ẩn.
 pub struct NativeRenderer {
     _d3d_device: ID3D11Device,
     d3d_context: ID3D11DeviceContext,
     dxgi_device3: Option<IDXGIDevice3>,
     _d2d_device: ID2D1Device,
-    d2d_factory: ID2D1Factory1,
-    pub dc: ID2D1DeviceContext,
+    _d2d_factory: ID2D1Factory1,
+    dc: ID2D1DeviceContext,
     swap_chain: IDXGISwapChain1,
+    dcomp: Option<(
+        IDCompositionDevice,
+        IDCompositionTarget,
+        IDCompositionVisual,
+    )>,
     backdrop: Option<CompositionBackdrop>,
-    dcomp_fallback: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
     dwrite: IDWriteFactory,
-    fonts_loaded: bool,
-    _font_loader: Option<IDWriteInMemoryFontFileLoader>,
-    custom_fonts: Option<IDWriteFontCollection>,
-    wic: Option<IWICImagingFactory>,
     brush: ID2D1SolidColorBrush,
-    round_stroke: Option<windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle>,
-    capsule_brushes: Option<CapsuleBrushCache>,
-    glass_panel_brushes: Option<GlassPanelCache>,
-    btn_brushes: HashMap<GlassBtnKey, (ID2D1LinearGradientBrush, ID2D1LinearGradientBrush)>,
+    round_stroke: Option<ID2D1StrokeStyle>,
+    capsule_bg: Option<ID2D1LinearGradientBrush>,
+    capsule_rim: Option<ID2D1LinearGradientBrush>,
+    capsule_sheen: Option<ID2D1LinearGradientBrush>,
+    radial_glow: Option<ID2D1RadialGradientBrush>,
+    radial_glow_key: u64,
+    messenger_grad: Option<ID2D1LinearGradientBrush>,
+    gemini_grad: Option<ID2D1LinearGradientBrush>,
+    capsule_alpha_q: u8,
+    icon_bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
     format_cache: HashMap<TextFormatKey, IDWriteTextFormat>,
     width_cache: HashMap<u64, f32>,
-    /// Tracks previous two frames' dirty rects (BufferCount: 2 flip-sequential) for clipped Clear & Present1.
-    prev_dirty_rect: Option<RECT>,
-    prev2_dirty_rect: Option<RECT>,
-    full_present_countdown: u8,
-    pub github_dimmed: bool,
     pub device_lost: bool,
     pub phys_w: u32,
     pub phys_h: u32,
     pub dpi: f32,
-}
-
-impl Drop for NativeRenderer {
-    fn drop(&mut self) {
-        if let Some(loader) = self._font_loader.take() {
-            unsafe {
-                if let Ok(factory5) = self.dwrite.cast::<IDWriteFactory5>() {
-                    let _ = factory5.UnregisterFontFileLoader(&loader);
-                }
-            }
-        }
-    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -268,7 +149,6 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-/// Encodes `text` into a stack buffer for short strings (0 heap allocs!) or falls back to `Vec<u16>`.
 fn with_utf16<R>(text: &str, f: impl FnOnce(&[u16]) -> R) -> R {
     if text.len() <= 128 {
         let mut stack = [0u16; 128];
@@ -286,15 +166,6 @@ fn with_utf16<R>(text: &str, f: impl FnOnce(&[u16]) -> R) -> R {
     } else {
         let heap: Vec<u16> = text.encode_utf16().collect();
         f(&heap)
-    }
-}
-
-fn union_rect(a: RECT, b: RECT) -> RECT {
-    RECT {
-        left: a.left.min(b.left),
-        top: a.top.min(b.top),
-        right: a.right.max(b.right),
-        bottom: a.bottom.max(b.bottom),
     }
 }
 
@@ -367,9 +238,9 @@ impl NativeRenderer {
                 .CreateSwapChainForComposition(&d3d_device, &sc_desc, None)
                 .map_err(|e| format!("CreateSwapChainForComposition failed: {e}"))?;
 
-            // Prefer Windows.UI.Composition for REAL-TIME 240Hz GPU Gaussian-blurred rounded backdrop!
-            // Fall back cleanly to classic IDCompositionDevice if unavailable on legacy Windows builds.
-            let (backdrop, dcomp_fallback) =
+            // Ưu tiên Windows.UI.Composition (Kính lỏng Gaussian Blur + Saturation thật);
+            // tự dự phòng sang DirectComposition thuần nếu OS không hỗ trợ.
+            let (backdrop, dcomp) =
                 match CompositionBackdrop::new(hwnd, &swap_chain, phys_w, phys_h) {
                     Ok(b) => (Some(b), None),
                     Err(_) => {
@@ -419,27 +290,25 @@ impl NativeRenderer {
                 d3d_context,
                 dxgi_device3,
                 _d2d_device: d2d_device,
-                d2d_factory,
+                _d2d_factory: d2d_factory,
                 dc,
                 swap_chain,
+                dcomp,
                 backdrop,
-                dcomp_fallback,
                 dwrite,
-                fonts_loaded: false,
-                _font_loader: None,
-                custom_fonts: None,
-                wic: None,
                 brush,
                 round_stroke,
-                capsule_brushes: None,
-                glass_panel_brushes: None,
-                btn_brushes: HashMap::with_capacity(16),
-                format_cache: HashMap::with_capacity(24),
+                capsule_bg: None,
+                capsule_rim: None,
+                capsule_sheen: None,
+                radial_glow: None,
+                radial_glow_key: 0,
+                messenger_grad: None,
+                gemini_grad: None,
+                capsule_alpha_q: 0,
+                icon_bitmaps: HashMap::with_capacity(8),
+                format_cache: HashMap::with_capacity(16),
                 width_cache: HashMap::with_capacity(64),
-                prev_dirty_rect: None,
-                prev2_dirty_rect: None,
-                full_present_countdown: 2,
-                github_dimmed: false,
                 device_lost: false,
                 phys_w,
                 phys_h,
@@ -485,10 +354,7 @@ impl NativeRenderer {
         self.phys_w = w;
         self.phys_h = h;
         self.dpi = dpi;
-        self.prev_dirty_rect = None;
-        self.prev2_dirty_rect = None;
         self.width_cache.clear();
-        self.full_present_countdown = 2;
         unsafe {
             self.dc.SetTarget(None);
             if self
@@ -500,67 +366,66 @@ impl NativeRenderer {
                 if let Some(ref b) = self.backdrop {
                     b.resize_surface(w, h);
                 }
-                if let Some((ref dcomp, _, _)) = self.dcomp_fallback {
-                    let _ = dcomp.Commit();
+                if let Some((ref dev, _, _)) = self.dcomp {
+                    let _ = dev.Commit();
                 }
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync_backdrop(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        preset: &str,
-        opacity: f32,
-    ) {
+    pub fn hide_backdrop(&mut self) {
+        if let Some(ref mut b) = self.backdrop {
+            b.hide();
+        }
+    }
+
+    pub fn set_root_transform(&mut self, dx_dip: f32, dy_dip: f32, opacity: f32) {
         let scale = (self.dpi / 96.0).max(1.0);
         if let Some(ref mut b) = self.backdrop {
-            let frosted = preset == "frosted" || preset == "smoked" || preset == "github-dark-dimmed";
-            b.set_frosted_mode(frosted);
-            b.update_capsule(x, y, w, h, r, scale, opacity);
+            b.set_root_transform(dx_dip, dy_dip, scale, opacity);
         }
     }
 
-    /// Lightweight stall-free cleanup safe to call while music/lyrics are playing
-    /// (drops transient WIC decoder without evicting active DirectWrite fonts, GPU brushes, or VRAM!).
-    pub fn trim_transient_caches(&mut self) {
-        self.wic = None;
-        if self.btn_brushes.is_empty() {
-            self.btn_brushes.shrink_to_fit();
-        }
+    pub fn has_composition_root(&self) -> bool {
+        self.backdrop.is_some()
     }
 
-    /// Releases Direct2D/WIC caches, clears D3D11 immediate context bindings, and calls IDXGIDevice3::Trim()
-    /// to reclaim GPU staging buffers & driver working-set RAM when genuinely idle/paused.
-    pub fn trim_gpu_memory(&mut self) {
-        self.format_cache.clear();
-        self.format_cache.shrink_to_fit();
-        self.width_cache.clear();
-        self.width_cache.shrink_to_fit();
-        self.btn_brushes.clear();
-        self.btn_brushes.shrink_to_fit();
-        self.capsule_brushes = None;
-        self.glass_panel_brushes = None;
-        self.wic = None;
+    /// Giảm nhẹ bộ đệm GPU tạm thời khi ẩn nhưng vẫn GIỮ ẤM device & icon bitmaps để mở lại < 1ms.
+    pub fn trim_gpu_soft(&mut self) {
         unsafe {
-            self.d3d_context.ClearState();
             if let Some(ref dxgi3) = self.dxgi_device3 {
                 dxgi3.Trim();
             }
         }
     }
 
-    fn ensure_embedded_fonts(&mut self) {
-        if !self.fonts_loaded {
-            self.fonts_loaded = true;
-            let (loader, col) = load_embedded_fonts(&self.dwrite);
-            self._font_loader = loader;
-            self.custom_fonts = col;
+    pub fn sync_backdrop_capsule(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, fade: f32) {
+        let scale = (self.dpi / 96.0).max(1.0);
+        if let Some(ref mut b) = self.backdrop {
+            b.update_capsule(x, y, w, h, r, scale, fade);
+        }
+    }
+
+    pub fn trim_gpu_memory(&mut self) {
+        self.format_cache.clear();
+        self.format_cache.shrink_to_fit();
+        self.width_cache.clear();
+        self.width_cache.shrink_to_fit();
+        self.capsule_bg = None;
+        self.capsule_rim = None;
+        self.capsule_sheen = None;
+        self.radial_glow = None;
+        self.radial_glow_key = 0;
+        self.messenger_grad = None;
+        self.gemini_grad = None;
+        self.capsule_alpha_q = 0;
+        self.icon_bitmaps.clear();
+        self.icon_bitmaps.shrink_to_fit();
+        unsafe {
+            self.d3d_context.ClearState();
+            if let Some(ref dxgi3) = self.dxgi_device3 {
+                dxgi3.Trim();
+            }
         }
     }
 
@@ -578,45 +443,12 @@ impl NativeRenderer {
                 b: 0.0,
                 a: 0.0,
             };
-            if self.full_present_countdown == 0 {
-                if let (Some(p1), Some(p2)) = (self.prev_dirty_rect, self.prev2_dirty_rect) {
-                    let u = union_rect(p1, p2);
-                    let inv_scale = 96.0 / self.dpi.max(72.0);
-                    let clip = D2D_RECT_F {
-                        left: (u.left as f32 * inv_scale - 2.0).max(0.0),
-                        top: (u.top as f32 * inv_scale - 2.0).max(0.0),
-                        right: (u.right as f32 * inv_scale + 2.0),
-                        bottom: (u.bottom as f32 * inv_scale + 2.0),
-                    };
-                    self.dc.PushAxisAlignedClip(
-                        &clip,
-                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
-                    );
-                    self.dc.Clear(Some(&clear_col));
-                    self.dc.PopAxisAlignedClip();
-                    return;
-                }
-            }
+            // Clear sạch toàn bộ canvas (<0.05ms GPU) để tuyệt đối không còn vệt rác hay cắt bóng đổ khi trượt!
             self.dc.Clear(Some(&clear_col));
         }
     }
 
-    /// Presents the frame using DXGI `Present1` with a tight dirty rectangle covering only the
-    /// capsule + shadow (+ previous frame's bounds), cutting DWM composition bandwidth by ~90% when collapsed!
-    pub fn end_frame_dirty(&mut self, vsync: bool, dip_x: f32, dip_y: f32, dip_w: f32, dip_h: f32) {
-        let scale = (self.dpi / 96.0).max(1.0);
-        let pad_l = 14.0;
-        let pad_t = 10.0;
-        let pad_r = 14.0;
-        let pad_b = 20.0;
-
-        let cur = RECT {
-            left: (((dip_x - pad_l) * scale).floor() as i32).clamp(0, self.phys_w as i32),
-            top: (((dip_y - pad_t) * scale).floor() as i32).clamp(0, self.phys_h as i32),
-            right: (((dip_x + dip_w + pad_r) * scale).ceil() as i32).clamp(0, self.phys_w as i32),
-            bottom: (((dip_y + dip_h + pad_b) * scale).ceil() as i32).clamp(0, self.phys_h as i32),
-        };
-
+    pub fn end_frame(&mut self) {
         let is_lost_hr = |code: i32| -> bool {
             const D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
             const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
@@ -627,7 +459,6 @@ impl NativeRenderer {
             )
         };
 
-        let sync = if vsync { 1 } else { 0 };
         unsafe {
             if let Err(e) = self.dc.EndDraw(None, None) {
                 if is_lost_hr(e.code().0) {
@@ -635,58 +466,329 @@ impl NativeRenderer {
                     return;
                 }
             }
-
-            if self.full_present_countdown > 0 {
-                self.full_present_countdown -= 1;
-                self.prev2_dirty_rect = self.prev_dirty_rect;
-                self.prev_dirty_rect = Some(cur);
-                let hr = self.swap_chain.Present(sync, Default::default());
-                if is_lost_hr(hr.0) {
-                    self.device_lost = true;
-                }
-                return;
-            }
-
-            let mut dirty = match self.prev_dirty_rect {
-                Some(prev) => union_rect(cur, prev),
-                None => cur,
-            };
-            self.prev2_dirty_rect = self.prev_dirty_rect;
-            self.prev_dirty_rect = Some(cur);
-
-            if dirty.right > dirty.left && dirty.bottom > dirty.top {
-                let params = DXGI_PRESENT_PARAMETERS {
-                    DirtyRectsCount: 1,
-                    pDirtyRects: &mut dirty,
-                    pScrollRect: std::ptr::null_mut(),
-                    pScrollOffset: std::ptr::null_mut(),
-                };
-                let hr1 = self
-                    .swap_chain
-                    .Present1(sync, Default::default(), &params);
-                if hr1.is_err() {
-                    if is_lost_hr(hr1.0) {
-                        self.device_lost = true;
-                        return;
-                    }
-                    let hr2 = self.swap_chain.Present(sync, Default::default());
-                    if is_lost_hr(hr2.0) {
-                        self.device_lost = true;
-                    }
-                }
-            } else {
-                let hr = self.swap_chain.Present(sync, Default::default());
-                if is_lost_hr(hr.0) {
-                    self.device_lost = true;
-                }
+            let hr = self.swap_chain.Present(0, Default::default());
+            if is_lost_hr(hr.0) {
+                self.device_lost = true;
             }
         }
     }
 
-    pub fn set_brush(&self, color: Rgba) {
+    fn set_brush(&self, color: Rgba) {
         unsafe {
             self.brush.SetColor(&color.to_d2d());
         }
+    }
+
+    fn make_linear_brush(&self, stops: &[D2D1_GRADIENT_STOP]) -> Option<ID2D1LinearGradientBrush> {
+        unsafe {
+            let sc: ID2D1GradientStopCollection = ID2D1RenderTarget::CreateGradientStopCollection(
+                &self.dc,
+                stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                endPoint: D2D_POINT_2F { x: 1.0, y: 1.0 },
+            };
+            self.dc.CreateLinearGradientBrush(&props, None, &sc).ok()
+        }
+    }
+
+    fn make_radial_brush(
+        &self,
+        center: D2D_POINT_2F,
+        rx: f32,
+        ry: f32,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Option<ID2D1RadialGradientBrush> {
+        unsafe {
+            let sc: ID2D1GradientStopCollection = ID2D1RenderTarget::CreateGradientStopCollection(
+                &self.dc,
+                stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+            .ok()?;
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center,
+                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                radiusX: rx.max(1.0),
+                radiusY: ry.max(1.0),
+            };
+            self.dc.CreateRadialGradientBrush(&props, None, &sc).ok()
+        }
+    }
+
+    /// Vẽ vỏ Kính lỏng (Liquid Glass) trong trẻo + ánh màu thương hiệu khúc xạ tùy chọn (`accent`)
+    /// + bóng đổ tán xạ mềm 4 lớp + viền pha lê sáng đỉnh/đáy, kèm hệ số mờ `fade` (`0.0..=1.0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_capsule_tinted(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        opacity: f32,
+        fade: f32,
+        accent: Option<Rgba>,
+    ) {
+        let f = fade.clamp(0.0, 1.0);
+        if f <= 0.005 {
+            self.hide_backdrop();
+            return;
+        }
+        let has_glass = self.backdrop.is_some();
+        if has_glass {
+            self.sync_backdrop_capsule(x, y, w, h, r, f);
+        }
+
+        // Một bóng mềm, độ đậm giảm dần theo khoảng cách tới cạnh.
+        // Giới hạn theo canvas để bóng không bị cắt thành vệt đen ở mép.
+        let spread_max = 10.0_f32.min(x.max(0.0)).min(y.max(0.0));
+        for i in 0..10 {
+            let t = (i as f32 + 0.5) / 10.0;
+            let spread = spread_max * t;
+            let a = 0.039 * (1.0 - t) * f;
+            self.fill_rounded_rect(
+                x - spread,
+                y - spread * 0.5,
+                w + spread * 2.0,
+                h + spread * 2.0,
+                r + spread,
+                Rgba::u8(4, 11, 24, a),
+            );
+        }
+
+        let rad = r.min(w * 0.5).min(h * 0.5).max(1.0);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            radiusX: rad,
+            radiusY: rad,
+        };
+        let rim_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x + 0.5,
+                top: y + 0.5,
+                right: x + w - 0.5,
+                bottom: y + h - 0.5,
+            },
+            radiusX: (rad - 0.5).max(1.0),
+            radiusY: (rad - 0.5).max(1.0),
+        };
+
+        // Nền xanh than giữ chữ rõ khi desktop sáng. Không có kính thì tăng độ đục.
+        let base_alpha = if has_glass {
+            (opacity * 0.92).clamp(0.79, 0.90)
+        } else {
+            (opacity + 0.04).clamp(0.88, 0.98)
+        };
+        let eff_alpha = base_alpha * f;
+
+        if f >= 0.995 {
+            let q = (eff_alpha * 100.0).round() as u8;
+            if self.capsule_alpha_q != q || self.capsule_bg.is_none() {
+                self.capsule_alpha_q = q;
+                self.capsule_bg = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::u8(24, 34, 51, eff_alpha).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.50,
+                        color: Rgba::u8(17, 26, 41, (eff_alpha + 0.04).min(0.96)).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::u8(14, 21, 34, (eff_alpha + 0.06).min(0.98)).to_d2d(),
+                    },
+                ]);
+                self.capsule_sheen = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::u8(235, 242, 255, 0.036).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.36,
+                        color: Rgba::u8(235, 242, 255, 0.015).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::u8(255, 255, 255, 0.0).to_d2d(),
+                    },
+                ]);
+                self.capsule_rim = self.make_linear_brush(&[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: Rgba::u8(226, 234, 248, 0.24).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.28,
+                        color: Rgba::u8(196, 210, 232, 0.13).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.74,
+                        color: Rgba::u8(152, 170, 196, 0.08).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: Rgba::u8(198, 212, 234, 0.16).to_d2d(),
+                    },
+                ]);
+            }
+            unsafe {
+                if let Some(ref bg) = self.capsule_bg {
+                    bg.SetStartPoint(D2D_POINT_2F { x, y });
+                    bg.SetEndPoint(D2D_POINT_2F { x, y: y + h });
+                    self.dc.FillRoundedRectangle(&rr, bg);
+                } else {
+                    self.fill_rounded_rect(x, y, w, h, rad, Rgba::u8(17, 26, 41, eff_alpha));
+                }
+            }
+        } else {
+            self.fill_rounded_rect(x, y, w, h, rad, Rgba::u8(17, 26, 41, eff_alpha));
+        }
+
+        // Màu đậm nhất gần logo, nhạt dần nhưng vẫn phủ đến mép đối diện.
+        if let Some(acc) = accent {
+            let glow_cx = x + w * 0.075;
+            let glow_cy = y + h * 0.22;
+            let radius_x = w.max(1.0);
+            let radius_y = (h * 1.17).max(1.0);
+            let r_u8 = (acc.r.clamp(0.0, 1.0) * 255.0).round() as u64;
+            let g_u8 = (acc.g.clamp(0.0, 1.0) * 255.0).round() as u64;
+            let b_u8 = (acc.b.clamp(0.0, 1.0) * 255.0).round() as u64;
+            let fq = (f * 32.0).round() as u64;
+            let key = (r_u8 << 24) | (g_u8 << 16) | (b_u8 << 8) | fq;
+            if self.radial_glow_key != key || self.radial_glow.is_none() {
+                self.radial_glow_key = key;
+                // Giảm cường độ màu sáng để chữ trắng trên nền kính vẫn dễ đọc.
+                let brightness = 0.213 * acc.r + 0.715 * acc.g + 0.072 * acc.b;
+                let strength = f * (1.0 - 0.65 * (brightness - 0.42).max(0.0));
+                self.radial_glow = self.make_radial_brush(
+                    D2D_POINT_2F {
+                        x: glow_cx,
+                        y: glow_cy,
+                    },
+                    radius_x,
+                    radius_y,
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: acc.with_alpha(0.30 * strength).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.48,
+                            color: acc.with_alpha(0.155 * strength).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: acc.with_alpha(0.045 * strength).to_d2d(),
+                        },
+                    ],
+                );
+            }
+            if let Some(ref rad_brush) = self.radial_glow {
+                unsafe {
+                    rad_brush.SetCenter(D2D_POINT_2F {
+                        x: glow_cx,
+                        y: glow_cy,
+                    });
+                    rad_brush.SetRadiusX(radius_x);
+                    rad_brush.SetRadiusY(radius_y);
+                    self.dc.FillRoundedRectangle(&rr, rad_brush);
+                    self.set_brush(acc.with_alpha(0.17 * f));
+                    self.dc
+                        .DrawRoundedRectangle(&rim_rr, &self.brush, 1.0, None);
+                }
+            }
+        }
+
+        if f >= 0.995 {
+            unsafe {
+                if let Some(ref sheen) = self.capsule_sheen {
+                    sheen.SetStartPoint(D2D_POINT_2F { x, y });
+                    sheen.SetEndPoint(D2D_POINT_2F { x, y: y + h * 0.46 });
+                    self.dc.FillRoundedRectangle(&rr, sheen);
+                }
+                // Chỉ nhấn nhẹ viền trên.
+                if w > 32.0 && h > 24.0 {
+                    let inset = (rad * 0.72).min(w * 0.25);
+                    self.draw_line(
+                        x + inset,
+                        y + 1.4,
+                        x + w - inset,
+                        y + 1.4,
+                        1.0,
+                        Rgba::u8(226, 236, 250, 0.055),
+                    );
+                }
+                if let Some(ref rim) = self.capsule_rim {
+                    rim.SetStartPoint(D2D_POINT_2F { x, y });
+                    rim.SetEndPoint(D2D_POINT_2F { x, y: y + h });
+                    self.dc.DrawRoundedRectangle(&rim_rr, rim, 1.0, None);
+                }
+                // Vệt ánh sáng khúc xạ đáy theo màu thương hiệu (êm mắt, không lóa)
+                if let Some(acc) = accent {
+                    if w > 40.0 && h > 24.0 {
+                        let inset = (rad * 0.85).min(w * 0.25);
+                        self.draw_line(
+                            x + inset,
+                            y + h - 0.9,
+                            x + (w * 0.46).max(inset + 12.0),
+                            y + h - 0.9,
+                            1.0,
+                            acc.with_alpha(0.22),
+                        );
+                    }
+                }
+            }
+        } else {
+            self.fill_rounded_rect(
+                x + 1.0,
+                y + 1.0,
+                (w - 2.0).max(1.0),
+                (h * 0.40).max(1.0),
+                (rad - 1.0).max(1.0),
+                Rgba::u8(230, 238, 250, 0.05 * f),
+            );
+            self.draw_rounded_rect(
+                x + 0.5,
+                y + 0.5,
+                (w - 1.0).max(1.0),
+                (h - 1.0).max(1.0),
+                (rad - 0.5).max(1.0),
+                1.0,
+                Rgba::u8(210, 222, 240, 0.18 * f),
+            );
+        }
+    }
+
+    /// Vẽ vỏ Kính lỏng trung tính (không tint màu riêng).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_capsule_faded(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        opacity: f32,
+        fade: f32,
+    ) {
+        self.draw_capsule_tinted(x, y, w, h, r, opacity, fade, None);
+    }
+
+    /// Vẽ vỏ Kính lỏng (full opacity).
+    pub fn draw_capsule(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
+        self.draw_capsule_faded(x, y, w, h, r, opacity, 1.0);
     }
 
     pub fn fill_rounded_rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
@@ -757,7 +859,7 @@ impl NativeRenderer {
     }
 
     pub fn draw_circle(&self, cx: f32, cy: f32, r: f32, stroke: f32, color: Rgba) {
-        if r <= 0.0 || color.a <= 0.001 {
+        if r <= 0.0 || stroke <= 0.0 || color.a <= 0.001 {
             return;
         }
         self.set_brush(color);
@@ -769,6 +871,512 @@ impl NativeRenderer {
         unsafe {
             self.dc.DrawEllipse(&el, &self.brush, stroke, None);
         }
+    }
+
+    /// Vẽ cung tròn tiến độ theo chiều kim đồng hồ từ đỉnh 12 giờ (`progress` trong `0.0..=1.0`).
+    pub fn draw_arc_progress(
+        &self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        stroke: f32,
+        progress: f32,
+        color: Rgba,
+    ) {
+        let p = progress.clamp(0.0, 1.0);
+        if r <= 0.0 || stroke <= 0.0 || p <= 0.005 || color.a <= 0.001 {
+            return;
+        }
+        if p >= 0.995 {
+            self.draw_circle(cx, cy, r, stroke, color);
+            return;
+        }
+        let steps = ((p * 32.0).ceil() as usize).clamp(4, 32);
+        let start_a = -std::f32::consts::FRAC_PI_2;
+        let sweep = p * std::f32::consts::TAU;
+        self.set_brush(color);
+        let mut prev = D2D_POINT_2F {
+            x: cx + r * start_a.cos(),
+            y: cy + r * start_a.sin(),
+        };
+        unsafe {
+            for i in 1..=steps {
+                let a = start_a + sweep * (i as f32 / steps as f32);
+                let cur = D2D_POINT_2F {
+                    x: cx + r * a.cos(),
+                    y: cy + r * a.sin(),
+                };
+                self.dc
+                    .DrawLine(prev, cur, &self.brush, stroke, self.round_stroke.as_ref());
+                prev = cur;
+            }
+        }
+    }
+
+    fn get_or_load_app_bitmap(&mut self, app_id: &str, target_hint: &str) -> Option<ID2D1Bitmap1> {
+        if let Some(entry) = self.icon_bitmaps.get(app_id) {
+            return entry.clone();
+        }
+        if self.icon_bitmaps.len() >= 16 {
+            self.icon_bitmaps.clear();
+        }
+        let loaded =
+            app_icons::extract_app_icon_bgra(app_id, target_hint, 64).and_then(|(w, h, pixels)| {
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    ..Default::default()
+                };
+                unsafe {
+                    self.dc
+                        .CreateBitmap(
+                            D2D_SIZE_U {
+                                width: w,
+                                height: h,
+                            },
+                            Some(pixels.as_ptr() as *const _),
+                            w * 4,
+                            &props,
+                        )
+                        .ok()
+                }
+            });
+        self.icon_bitmaps.insert(app_id.to_string(), loaded.clone());
+        loaded
+    }
+
+    /// Vẽ logo tròn chuẩn nhận diện thương hiệu (ưu tiên icon 64×64 thật từ `.exe` Windows
+    /// của 20+ app + tiến trình đang chạy, hoặc 12 logo vector Direct2D siêu nét cho AI/Web/System).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_app_logo(
+        &mut self,
+        app_id: &str,
+        target_hint: &str,
+        badge: &str,
+        hex: &str,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        icon_fill: f32,
+        family: &str,
+        alpha: f32,
+    ) {
+        let a = alpha.clamp(0.0, 1.0);
+        if radius <= 1.0 || a <= 0.005 {
+            return;
+        }
+
+        // Bóng tròn mềm dưới đĩa logo giúp nổi rõ trên thanh Taskbar & Kính lỏng
+        self.fill_circle(
+            cx,
+            cy + radius * 0.08,
+            radius * 1.02,
+            Rgba::new(0.0, 0.0, 0.0, 0.28 * a),
+        );
+
+        // 1. Icon thật trích trực tiếp từ file .exe (Antigravity, Zalo, Chrome, Edge, VS Code, Cursor, Steam...)
+        if let Some(bmp) = self.get_or_load_app_bitmap(app_id, target_hint) {
+            self.fill_circle(cx, cy, radius, Rgba::u8(22, 26, 35, 0.86 * a));
+            self.draw_circle(cx, cy, radius - 0.5, 1.1, Rgba::u8(255, 255, 255, 0.22 * a));
+            let inner = radius * icon_fill;
+            let dest = D2D_RECT_F {
+                left: cx - inner,
+                top: cy - inner,
+                right: cx + inner,
+                bottom: cy + inner,
+            };
+            unsafe {
+                ID2D1RenderTarget::DrawBitmap(
+                    &self.dc,
+                    &bmp,
+                    Some(&dest),
+                    a,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            return;
+        }
+
+        // Các nét vector gốc được căn theo logo chiếm 74% đường kính.
+        // Chỉ phóng phần biểu tượng bên trong, giữ nguyên đĩa nền.
+        let disk_r = radius;
+        let radius = disk_r * (icon_fill / 0.74);
+        let white = Rgba::u8(255, 255, 255, 0.98 * a);
+        match app_id {
+            // 2. Claude Code: Nền Terracotta #D97757 + Ngôi sao tia nắng 12 cánh Anthropic chuẩn
+            "claude" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(217, 119, 87, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 232, 222, 0.30 * a));
+                let stroke = (radius * 0.145).clamp(1.2, 2.5);
+                for i in 0..12 {
+                    let ang = (i as f32) * (std::f32::consts::TAU / 12.0) - 0.18;
+                    let r_in = radius * 0.14;
+                    let r_out = radius * if i % 2 == 0 { 0.62 } else { 0.46 };
+                    self.draw_line(
+                        cx + ang.cos() * r_in,
+                        cy + ang.sin() * r_in,
+                        cx + ang.cos() * r_out,
+                        cy + ang.sin() * r_out,
+                        stroke,
+                        white,
+                    );
+                }
+                self.fill_circle(cx, cy, radius * 0.17, white);
+            }
+            // 3. Codex (OpenAI): Nền Emerald #10A37F + Bông hoa 6 vòng tròn lục giác OpenAI chuẩn
+            "codex" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(16, 163, 127, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(210, 255, 240, 0.30 * a));
+                let ring_off = radius * 0.25;
+                let ring_r = radius * 0.27;
+                let stroke = (radius * 0.115).clamp(1.1, 2.0);
+                for i in 0..6 {
+                    let ang =
+                        (i as f32) * (std::f32::consts::TAU / 6.0) - std::f32::consts::FRAC_PI_6;
+                    self.draw_circle(
+                        cx + ang.cos() * ring_off,
+                        cy + ang.sin() * ring_off,
+                        ring_r,
+                        stroke,
+                        white,
+                    );
+                }
+                self.fill_circle(cx, cy, radius * 0.14, Rgba::u8(16, 163, 127, 0.98 * a));
+            }
+            // 4. Gemini: Nền gradient xanh-tím + ngôi sao 4 cánh Google Gemini
+            "gemini" => {
+                if self.gemini_grad.is_none() {
+                    self.gemini_grad = self.make_linear_brush(&[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: Rgba::u8(66, 133, 244, 1.0).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.55,
+                            color: Rgba::u8(155, 114, 203, 1.0).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: Rgba::u8(217, 101, 112, 1.0).to_d2d(),
+                        },
+                    ]);
+                }
+                if a >= 0.98 {
+                    if let Some(ref grad) = self.gemini_grad {
+                        let el = D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: disk_r,
+                            radiusY: disk_r,
+                        };
+                        unsafe {
+                            grad.SetStartPoint(D2D_POINT_2F {
+                                x: cx - disk_r,
+                                y: cy - disk_r,
+                            });
+                            grad.SetEndPoint(D2D_POINT_2F {
+                                x: cx + disk_r,
+                                y: cy + disk_r,
+                            });
+                            self.dc.FillEllipse(&el, grad);
+                        }
+                    } else {
+                        self.fill_circle(cx, cy, disk_r, Rgba::u8(66, 133, 244, 0.98 * a));
+                    }
+                } else {
+                    self.fill_circle(cx, cy, disk_r, Rgba::u8(66, 133, 244, 0.98 * a));
+                }
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.28 * a));
+                let sw = (radius * 0.20).clamp(1.6, 3.2);
+                self.draw_line(cx, cy - radius * 0.58, cx, cy + radius * 0.58, sw, white);
+                self.draw_line(cx - radius * 0.58, cy, cx + radius * 0.58, cy, sw, white);
+                self.fill_circle(cx, cy, radius * 0.24, white);
+            }
+            // 5. Messenger: Nền tròn gradient xanh-tím-hồng + Bong bóng chat trắng + Tia sét tím
+            "messenger" => {
+                if self.messenger_grad.is_none() {
+                    self.messenger_grad = self.make_linear_brush(&[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: Rgba::u8(0, 178, 255, 1.0).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 0.52,
+                            color: Rgba::u8(155, 54, 255, 1.0).to_d2d(),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: Rgba::u8(255, 82, 128, 1.0).to_d2d(),
+                        },
+                    ]);
+                }
+                if a >= 0.98 {
+                    if let Some(ref grad) = self.messenger_grad {
+                        let el = D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: disk_r,
+                            radiusY: disk_r,
+                        };
+                        unsafe {
+                            grad.SetStartPoint(D2D_POINT_2F {
+                                x: cx - disk_r,
+                                y: cy + disk_r,
+                            });
+                            grad.SetEndPoint(D2D_POINT_2F {
+                                x: cx + disk_r,
+                                y: cy - disk_r,
+                            });
+                            self.dc.FillEllipse(&el, grad);
+                        }
+                    } else {
+                        self.fill_circle(cx, cy, disk_r, Rgba::u8(139, 92, 246, 0.98 * a));
+                    }
+                } else {
+                    self.fill_circle(cx, cy, disk_r, Rgba::u8(139, 92, 246, 0.98 * a));
+                }
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.28 * a));
+                let bub_r = radius * 0.55;
+                self.fill_circle(cx, cy - radius * 0.03, bub_r, white);
+                self.fill_circle(cx - radius * 0.34, cy + radius * 0.42, radius * 0.14, white);
+                let bolt = Rgba::u8(124, 58, 237, 0.98 * a);
+                let bw = (radius * 0.15).clamp(1.2, 2.6);
+                let p0 = (cx - radius * 0.31, cy + radius * 0.14);
+                let p1 = (cx - radius * 0.04, cy - radius * 0.16);
+                let p2 = (cx + radius * 0.08, cy + radius * 0.04);
+                let p3 = (cx + radius * 0.31, cy - radius * 0.20);
+                self.draw_line(p0.0, p0.1, p1.0, p1.1, bw, bolt);
+                self.draw_line(p1.0, p1.1, p2.0, p2.1, bw, bolt);
+                self.draw_line(p2.0, p2.1, p3.0, p3.1, bw, bolt);
+            }
+            // 6. Facebook: Nền xanh #1877F2 + chữ f trắng đậm chuẩn
+            "facebook" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(24, 119, 242, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                self.draw_text(
+                    "f",
+                    cx - radius,
+                    cy - radius * 0.92,
+                    radius * 2.0,
+                    radius * 2.0,
+                    "Segoe UI",
+                    (radius * 1.48).max(11.0),
+                    800,
+                    white,
+                    TextAlign::Center,
+                    false,
+                );
+            }
+            // 7. Gmail: Đĩa trắng sáng + chữ M phong bì đỏ Google #EA4335
+            "gmail" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(248, 250, 252, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(234, 67, 53, 0.35 * a));
+                let red = Rgba::u8(234, 67, 53, 0.98 * a);
+                let sw = (radius * 0.19).clamp(1.6, 3.2);
+                let lx = cx - radius * 0.44;
+                let rx = cx + radius * 0.44;
+                let ty = cy - radius * 0.30;
+                let by = cy + radius * 0.34;
+                self.draw_line(lx, by, lx, ty, sw, Rgba::u8(66, 133, 244, 0.98 * a));
+                self.draw_line(rx, by, rx, ty, sw, Rgba::u8(52, 168, 83, 0.98 * a));
+                self.draw_line(lx, ty, cx, cy + radius * 0.08, sw, red);
+                self.draw_line(
+                    rx,
+                    ty,
+                    cx,
+                    cy + radius * 0.08,
+                    sw,
+                    Rgba::u8(251, 188, 5, 0.98 * a),
+                );
+            }
+            // 8. WhatsApp: Nền xanh #25D366 + vòng thoại trắng
+            "whatsapp" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(37, 211, 102, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.28 * a));
+                let sw = (radius * 0.14).clamp(1.3, 2.4);
+                self.draw_circle(cx, cy - radius * 0.02, radius * 0.52, sw, white);
+                self.draw_line(
+                    cx - radius * 0.24,
+                    cy - radius * 0.16,
+                    cx + radius * 0.22,
+                    cy + radius * 0.20,
+                    sw * 1.15,
+                    white,
+                );
+            }
+            // 9. Telegram: Nền #2AABEE + Máy bay giấy trắng
+            "telegram" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(42, 171, 238, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                let sw = (radius * 0.15).clamp(1.3, 2.6);
+                let nose = (cx + radius * 0.46, cy - radius * 0.34);
+                let left = (cx - radius * 0.44, cy + radius * 0.02);
+                let mid = (cx - radius * 0.06, cy + radius * 0.16);
+                let tail = (cx + radius * 0.26, cy + radius * 0.42);
+                self.draw_line(left.0, left.1, nose.0, nose.1, sw, white);
+                self.draw_line(nose.0, nose.1, tail.0, tail.1, sw, white);
+                self.draw_line(left.0, left.1, mid.0, mid.1, sw, white);
+                self.draw_line(mid.0, mid.1, nose.0, nose.1, sw * 0.85, white);
+                self.draw_line(mid.0, mid.1, tail.0, tail.1, sw * 0.9, white);
+            }
+            // 10. Discord: Nền tím #5865F2 + khung mặt gamepad trắng
+            "discord" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(88, 101, 242, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                self.fill_rounded_rect(
+                    cx - radius * 0.52,
+                    cy - radius * 0.34,
+                    radius * 1.04,
+                    radius * 0.68,
+                    radius * 0.28,
+                    white,
+                );
+                let bg = Rgba::u8(88, 101, 242, 0.98 * a);
+                self.fill_circle(cx - radius * 0.20, cy + radius * 0.02, radius * 0.12, bg);
+                self.fill_circle(cx + radius * 0.20, cy + radius * 0.02, radius * 0.12, bg);
+            }
+            // 11. Slack: Nền tím đậm #4A154B + lưới # 4 màu Slack chuẩn
+            "slack" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(74, 21, 75, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                let sw = (radius * 0.18).clamp(1.4, 3.0);
+                let off = radius * 0.22;
+                let len = radius * 0.44;
+                self.draw_line(
+                    cx - off,
+                    cy - len,
+                    cx - off,
+                    cy + len,
+                    sw,
+                    Rgba::u8(54, 197, 240, 0.98 * a),
+                );
+                self.draw_line(
+                    cx + off,
+                    cy - len,
+                    cx + off,
+                    cy + len,
+                    sw,
+                    Rgba::u8(46, 182, 125, 0.98 * a),
+                );
+                self.draw_line(
+                    cx - len,
+                    cy - off,
+                    cx + len,
+                    cy - off,
+                    sw,
+                    Rgba::u8(224, 30, 90, 0.98 * a),
+                );
+                self.draw_line(
+                    cx - len,
+                    cy + off,
+                    cx + len,
+                    cy + off,
+                    sw,
+                    Rgba::u8(236, 178, 46, 0.98 * a),
+                );
+            }
+            // 12. YouTube: Nền đỏ #FF0000 + nút Play trắng
+            "youtube" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(239, 35, 35, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                let sw = (radius * 0.17).clamp(1.4, 2.8);
+                let lx = cx - radius * 0.20;
+                let rx = cx + radius * 0.36;
+                let dy = radius * 0.30;
+                self.draw_line(lx, cy - dy, rx, cy, sw, white);
+                self.draw_line(rx, cy, lx, cy + dy, sw, white);
+                self.draw_line(lx, cy - dy, lx, cy + dy, sw, white);
+            }
+            // 13. GitHub: Đĩa đen carbon + biểu tượng git branch trắng
+            "github" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(24, 29, 38, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.1, Rgba::u8(255, 255, 255, 0.32 * a));
+                let sw = (radius * 0.13).clamp(1.2, 2.2);
+                self.draw_line(
+                    cx - radius * 0.22,
+                    cy - radius * 0.32,
+                    cx - radius * 0.22,
+                    cy + radius * 0.32,
+                    sw,
+                    white,
+                );
+                self.draw_line(
+                    cx - radius * 0.22,
+                    cy + radius * 0.08,
+                    cx + radius * 0.22,
+                    cy - radius * 0.18,
+                    sw,
+                    white,
+                );
+                self.fill_circle(cx - radius * 0.22, cy - radius * 0.34, radius * 0.13, white);
+                self.fill_circle(cx - radius * 0.22, cy + radius * 0.34, radius * 0.13, white);
+                self.fill_circle(cx + radius * 0.22, cy - radius * 0.20, radius * 0.13, white);
+            }
+            // 14. Security / Windows Defender: Khiên xanh + dấu tick trắng
+            "security" => {
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(0, 120, 212, 0.98 * a));
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.30 * a));
+                let sw = (radius * 0.16).clamp(1.4, 2.6);
+                self.draw_line(
+                    cx - radius * 0.28,
+                    cy + radius * 0.02,
+                    cx - radius * 0.04,
+                    cy + radius * 0.28,
+                    sw,
+                    white,
+                );
+                self.draw_line(
+                    cx - radius * 0.04,
+                    cy + radius * 0.28,
+                    cx + radius * 0.36,
+                    cy - radius * 0.24,
+                    sw,
+                    white,
+                );
+            }
+            // Fallback: Đĩa tròn màu thương hiệu + chữ viết tắt trắng tinh đậm
+            _ => {
+                let col = Rgba::from_hex(hex, 0.98 * a);
+                self.fill_circle(cx, cy, disk_r, col);
+                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
+                self.draw_text(
+                    badge,
+                    cx - radius,
+                    cy - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                    family,
+                    (radius * 0.78).max(8.5),
+                    700,
+                    white,
+                    TextAlign::Center,
+                    false,
+                );
+            }
+        }
+    }
+
+    /// Vẽ biểu tượng mũi tên Reply (`↩`) sắc nét kiểu MuBar/iOS để gắn trên từng thanh thông báo.
+    pub fn draw_reply_icon(&self, cx: f32, cy: f32, size: f32, color: Rgba) {
+        if size <= 1.0 || color.a <= 0.005 {
+            return;
+        }
+        let s = size * 0.5;
+        let sw = (size * 0.145).clamp(1.2, 2.0);
+        // Đầu mũi tên quay trái
+        let tip = (cx - s * 0.72, cy - s * 0.12);
+        self.draw_line(tip.0, tip.1, tip.0 + s * 0.48, tip.1 - s * 0.44, sw, color);
+        self.draw_line(tip.0, tip.1, tip.0 + s * 0.48, tip.1 + s * 0.44, sw, color);
+        // Thân ngang uốn xuống bên phải
+        let bend = (cx + s * 0.44, cy - s * 0.12);
+        let tail = (cx + s * 0.68, cy + s * 0.56);
+        self.draw_line(tip.0 + s * 0.12, tip.1, bend.0, bend.1, sw, color);
+        self.draw_line(bend.0, bend.1, cx + s * 0.68, cy + s * 0.16, sw, color);
+        self.draw_line(cx + s * 0.68, cy + s * 0.16, tail.0, tail.1, sw, color);
     }
 
     pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, stroke: f32, color: Rgba) {
@@ -784,53 +1392,6 @@ impl NativeRenderer {
         }
     }
 
-    pub fn draw_polyline(&self, pts: &[(f32, f32)], stroke_w: f32, color: Rgba) {
-        if pts.len() < 2 || color.a <= 0.001 {
-            return;
-        }
-        unsafe {
-            let Ok(geo) = self.d2d_factory.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = geo.Open() else {
-                return;
-            };
-            sink.BeginFigure(
-                D2D_POINT_2F {
-                    x: pts[0].0,
-                    y: pts[0].1,
-                },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            for &(x, y) in &pts[1..] {
-                sink.AddLine(D2D_POINT_2F { x, y });
-            }
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            let _ = sink.Close();
-            self.set_brush(color);
-            self.dc
-                .DrawGeometry(&geo, &self.brush, stroke_w, self.round_stroke.as_ref());
-        }
-    }
-
-    pub fn fill_triangle(&self, p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), color: Rgba) {
-        unsafe {
-            let Ok(geo) = self.d2d_factory.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = geo.Open() else {
-                return;
-            };
-            sink.BeginFigure(D2D_POINT_2F { x: p1.0, y: p1.1 }, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLine(D2D_POINT_2F { x: p2.0, y: p2.1 });
-            sink.AddLine(D2D_POINT_2F { x: p3.0, y: p3.1 });
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            let _ = sink.Close();
-            self.set_brush(color);
-            self.dc.FillGeometry(&geo, &self.brush, None);
-        }
-    }
-
     pub fn push_rect_clip(&self, x: f32, y: f32, w: f32, h: f32) {
         unsafe {
             self.dc.PushAxisAlignedClip(
@@ -840,7 +1401,7 @@ impl NativeRenderer {
                     right: x + w,
                     bottom: y + h,
                 },
-                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
         }
     }
@@ -851,781 +1412,47 @@ impl NativeRenderer {
         }
     }
 
-    fn make_linear_brush(&self, stops: &[D2D1_GRADIENT_STOP]) -> Option<ID2D1LinearGradientBrush> {
-        unsafe {
-            let sc: ID2D1GradientStopCollection = ID2D1RenderTarget::CreateGradientStopCollection(
-                &self.dc,
-                stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )
-            .ok()?;
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                endPoint: D2D_POINT_2F { x: 1.0, y: 1.0 },
-            };
-            self.dc.CreateLinearGradientBrush(&props, None, &sc).ok()
-        }
-    }
-
-    fn make_radial_brush(&self, stops: &[D2D1_GRADIENT_STOP]) -> Option<ID2D1RadialGradientBrush> {
-        unsafe {
-            let sc: ID2D1GradientStopCollection = ID2D1RenderTarget::CreateGradientStopCollection(
-                &self.dc,
-                stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )
-            .ok()?;
-            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                radiusX: 1.0,
-                radiusY: 1.0,
-            };
-            self.dc.CreateRadialGradientBrush(&props, None, &sc).ok()
-        }
-    }
-
-    fn ensure_capsule_brushes(
-        &mut self,
-        preset: &str,
-        glass_alpha: f32,
-        specular: f32,
-        is_studio: bool,
-        art_tint: Option<Rgba>,
-    ) {
-        let has_live_blur = self.backdrop.is_some();
-        let preset_id = match preset {
-            "frosted" => 1u8,
-            "smoked" => 2u8,
-            "crystal" => 3u8,
-            "github-dark-dimmed" => 4u8,
-            _ => 0u8,
-        };
-        let alpha = glass_alpha.clamp(0.20, 0.92);
-        let spec = specular.clamp(0.0, 1.0);
-        let tint_rgb = match art_tint {
-            Some(c) => 0x8000_0000 | c.rgb_key(),
-            None => 0,
-        };
-        let key = CapsuleStopKey {
-            preset_id,
-            alpha_q: (alpha * 100.0).round() as u8,
-            spec_q: (spec * 100.0).round() as u8,
-            is_studio,
-            has_live_blur,
-            tint_rgb,
-        };
-        if self.capsule_brushes.as_ref().map(|c| c.key) == Some(key) {
-            return;
-        }
-
-        let mix_rgb = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32, out_a: f32| -> Rgba {
-            Rgba::new(
-                (a.0 + (b.0 - a.0) * t).clamp(0.0, 1.0),
-                (a.1 + (b.1 - a.1) * t).clamp(0.0, 1.0),
-                (a.2 + (b.2 - a.2) * t).clamp(0.0, 1.0),
-                out_a,
-            )
-        };
-
-        // Harmonized dominant album-art color palette (when playing with Ambient Glow ON),
-        // or signature cool-blue Liquid Glass default when idle/Studio.
-        let wt_rgb = art_tint.map(|c| (c.r, c.g, c.b));
-        let studio_floor = if is_studio { 0.05 } else { 0.0 };
-        let is_liquid = preset_id == 0;
-        let boost = if is_liquid { 1.35 } else { 1.0 };
-
-        let (c_top, c_mid, c_bot) = match preset_id {
-            1 => {
-                // Frosted
-                let a_top = (alpha * 0.62 + 0.14 + studio_floor).min(0.88);
-                let a_mid = (alpha * 0.68 + 0.16 + studio_floor).min(0.90);
-                let a_bot = (alpha * 0.72 + 0.18 + studio_floor).min(0.92);
-                if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((0.16, 0.20, 0.27), w, 0.48, a_top),
-                        mix_rgb((0.09, 0.12, 0.18), w, 0.40, a_mid),
-                        mix_rgb((0.06, 0.08, 0.12), w, 0.32, a_bot),
-                    )
-                } else {
-                    (
-                        Rgba::u8(48, 60, 80, a_top),
-                        Rgba::u8(28, 36, 52, a_mid),
-                        Rgba::u8(20, 26, 38, a_bot),
-                    )
-                }
-            }
-            2 => {
-                // Smoked
-                let a_top = (alpha * 0.76 + 0.28).min(0.95);
-                let a_mid = (alpha * 0.82 + 0.30).min(0.96);
-                let a_bot = (alpha * 0.86 + 0.32).min(0.97);
-                if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((0.06, 0.07, 0.10), w, 0.24, a_top),
-                        mix_rgb((0.035, 0.04, 0.065), w, 0.18, a_mid),
-                        mix_rgb((0.02, 0.025, 0.04), w, 0.14, a_bot),
-                    )
-                } else {
-                    (
-                        Rgba::u8(16, 18, 26, a_top),
-                        Rgba::u8(9, 11, 17, a_mid),
-                        Rgba::u8(5, 7, 11, a_bot),
-                    )
-                }
-            }
-            3 => {
-                // Crystal
-                let a_top = (alpha * 0.22 + studio_floor * 0.6).clamp(0.05, 0.34);
-                let a_mid = (alpha * 0.30 + studio_floor).clamp(0.08, 0.48);
-                let a_bot = (alpha * 0.24 + studio_floor * 0.6).clamp(0.06, 0.36);
-                if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.56, a_top),
-                        mix_rgb((0.08, 0.12, 0.18), w, 0.46, a_mid),
-                        mix_rgb((0.92, 0.96, 1.0), w, 0.60, a_bot),
-                    )
-                } else {
-                    (
-                        Rgba::u8(190, 224, 255, a_top),
-                        Rgba::u8(24, 38, 60, a_mid),
-                        Rgba::u8(160, 220, 255, a_bot),
-                    )
-                }
-            }
-            4 => {
-                // GitHub Dark Dimmed (#2d333b -> #22272e -> #1c2128)
-                let a_top = (alpha * 0.72 + 0.26 + studio_floor).clamp(0.78, 0.96);
-                let a_mid = (alpha * 0.74 + 0.28 + studio_floor).clamp(0.82, 0.97);
-                let a_bot = (alpha * 0.76 + 0.30 + studio_floor).clamp(0.84, 0.98);
-                if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((45.0 / 255.0, 51.0 / 255.0, 59.0 / 255.0), w, 0.12, a_top),
-                        mix_rgb((34.0 / 255.0, 39.0 / 255.0, 46.0 / 255.0), w, 0.10, a_mid),
-                        mix_rgb((28.0 / 255.0, 33.0 / 255.0, 40.0 / 255.0), w, 0.08, a_bot),
-                    )
-                } else {
-                    (
-                        Rgba::u8(45, 51, 59, a_top),
-                        Rgba::u8(34, 39, 46, a_mid),
-                        Rgba::u8(28, 33, 40, a_bot),
-                    )
-                }
-            }
-            _ => {
-                // Liquid (default flagship glass)
-                let t = ((alpha - 0.20) / 0.68).clamp(0.0, 1.0);
-                let mid_a = if has_live_blur {
-                    (0.10 + t * 0.44 + studio_floor).clamp(0.10, 0.62)
-                } else {
-                    (0.32 + t * 0.48 + studio_floor).clamp(0.32, 0.86)
-                };
-                if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.54, (mid_a * 0.52).clamp(0.07, 0.36)),
-                        mix_rgb((0.05, 0.07, 0.11), w, 0.38, mid_a),
-                        mix_rgb((0.94, 0.97, 1.0), w, 0.60, (mid_a * 0.54).clamp(0.08, 0.38)),
-                    )
-                } else {
-                    (
-                        Rgba::u8(185, 224, 255, (mid_a * 0.46).clamp(0.06, 0.32)),
-                        Rgba::u8(14, 22, 36, mid_a),
-                        Rgba::u8(145, 212, 255, (mid_a * 0.50).clamp(0.07, 0.34)),
-                    )
-                }
-            }
-        };
-
-        let base = self.make_linear_brush(&[
-            D2D1_GRADIENT_STOP { position: 0.0, color: c_top.to_d2d() },
-            D2D1_GRADIENT_STOP { position: if is_liquid { 0.42 } else { 0.55 }, color: c_mid.to_d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: c_bot.to_d2d() },
-        ]);
-
-        let scrim_top = if is_liquid || preset_id == 3 { 0.08 } else { 0.22 };
-        let scrim_bot = if is_liquid || preset_id == 3 { 0.22 } else { 0.44 };
-        let scrim = self.make_linear_brush(&[
-            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(8, 12, 22, scrim_top).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(6, 10, 18, scrim_bot).to_d2d() },
-        ]);
-
-        let (sheen, caustic, cap_fresnel, inner_bevel, rim) = if preset_id == 4 {
-            // GitHub Dark Dimmed crisp subtle #444c56 border + soft #cdd9e5 top highlight
-            let border_a = (0.72 + 0.25 * spec).min(0.96);
-            let rm = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(205, 217, 229, (0.22 * spec).max(0.10)).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::u8(68, 76, 86, border_a).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(68, 76, 86, border_a).to_d2d() },
-            ]);
-            let s = if spec > 0.05 {
-                self.make_radial_brush(&[
-                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(205, 217, 229, 0.08 * spec).to_d2d() },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d() },
-                ])
-            } else {
-                None
-            };
-            (s, None, None, None, rm)
-        } else if spec > 0.02 {
-            let sheen_mid = if let Some(w) = wt_rgb {
-                mix_rgb((1.0, 1.0, 1.0), w, 0.45, (0.11 * spec * boost).min(0.20))
-            } else {
-                Rgba::u8(175, 228, 255, (0.09 * spec * boost).min(0.18))
-            };
-            let s = self.make_radial_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::new(1.0, 1.0, 1.0, (0.28 * spec * boost).min(0.46)).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.42, color: sheen_mid.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d() },
-            ]);
-            let (ca, cf, ib) = if is_liquid || preset_id == 3 {
-                let (ca0, ca1, cf0, cf1, ib_mid, ib_bot) = if let Some(w) = wt_rgb {
-                    (
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.42, (0.34 * spec).min(0.42)),
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.58, (0.12 * spec).min(0.16)),
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.34, (0.28 * spec).min(0.34)),
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.52, (0.08 * spec).min(0.12)),
-                        mix_rgb((0.05, 0.08, 0.14), w, 0.25, 0.14 * spec),
-                        mix_rgb((1.0, 1.0, 1.0), w, 0.44, 0.36 * spec),
-                    )
-                } else {
-                    (
-                        Rgba::u8(215, 244, 255, (0.32 * spec).min(0.38)),
-                        Rgba::u8(150, 218, 255, (0.10 * spec).min(0.14)),
-                        Rgba::u8(230, 246, 255, (0.28 * spec).min(0.32)),
-                        Rgba::u8(165, 224, 255, (0.07 * spec).min(0.10)),
-                        Rgba::u8(12, 22, 38, 0.14 * spec),
-                        Rgba::u8(210, 240, 255, 0.34 * spec),
-                    )
-                };
-                (
-                    self.make_radial_brush(&[
-                        D2D1_GRADIENT_STOP { position: 0.0, color: ca0.to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 0.50, color: ca1.to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d() },
-                    ]),
-                    self.make_radial_brush(&[
-                        D2D1_GRADIENT_STOP { position: 0.0, color: cf0.to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 0.55, color: cf1.to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d() },
-                    ]),
-                    self.make_linear_brush(&[
-                        D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::new(1.0, 1.0, 1.0, 0.28 * spec).to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 0.5, color: ib_mid.to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: ib_bot.to_d2d() },
-                    ]),
-                )
-            } else {
-                (None, None, None)
-            };
-            let (rim1, rim3, rim4) = if let Some(w) = wt_rgb {
-                let comp = (
-                    (w.0 * 0.65 + w.2 * 0.35).clamp(0.0, 1.0),
-                    (w.1 * 0.85 + 0.15).clamp(0.0, 1.0),
-                    (w.2 * 0.65 + w.0 * 0.35).clamp(0.0, 1.0),
-                );
-                (
-                    mix_rgb((1.0, 1.0, 1.0), w, 0.54, (0.42 * spec * boost).min(0.62)),
-                    mix_rgb((1.0, 1.0, 1.0), comp, 0.42, (0.28 * spec * boost).min(0.44)),
-                    mix_rgb((1.0, 1.0, 1.0), w, 0.38, (0.72 * spec * boost).min(0.90)),
-                )
-            } else {
-                (
-                    Rgba::u8(168, 232, 255, (0.36 * spec * boost).min(0.55)),
-                    Rgba::u8(255, 218, 200, (0.26 * spec * boost).min(0.40)),
-                    Rgba::u8(226, 246, 255, (0.68 * spec * boost).min(0.88)),
-                )
-            };
-            let rm = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::new(1.0, 1.0, 1.0, (0.78 * spec * boost).min(0.95)).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.28, color: rim1.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.54, color: Rgba::new(1.0, 1.0, 1.0, (0.14 * spec).min(0.22)).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.78, color: rim3.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: rim4.to_d2d() },
-            ]);
-            (s, ca, cf, ib, rm)
-        } else {
-            (None, None, None, None, None)
-        };
-
-        self.capsule_brushes = Some(CapsuleBrushCache {
-            key,
-            base,
-            scrim,
-            sheen,
-            caustic,
-            cap_fresnel,
-            inner_bevel,
-            rim,
-        });
-    }
-
-    /// Draws the signature multi-layer Liquid Glass capsule purely on GPU via Direct2D
-    /// using cached Gradient Brushes + BitmapBrush (ZERO per-frame COM allocations!).
-    /// Automatically shifts all glass layers (body, sheen, caustic, fresnel & prism rim)
-    /// to match the dominant color of the active song's album artwork when Ambient Glow is on!
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_liquid_capsule(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        preset: &str,
-        glass_alpha: f32,
-        specular: f32,
-        shadow_intensity: f32,
-        is_studio: bool,
-        ambient_art: Option<&DecodedArt>,
-        ambient_opacity: f32,
-    ) {
-        let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
-
-        // 1. 6-layer cubic-feathered Gaussian drop shadow (33% fewer GPU fills than 9-layer, silky smooth!)
-        let sh = shadow_intensity.clamp(0.0, 1.0);
-        if sh > 0.005 {
-            const LAYERS: usize = 6;
-            for i in 0..LAYERS {
-                let t = (i as f32 + 0.5) / (LAYERS as f32);
-                let inv = 1.0 - t;
-                let spread_x = inv * 9.0;
-                let spread_top = inv * 5.0;
-                let spread_bot = inv * 10.5;
-                let y_off = inv * 5.8 + 1.0;
-                let layer_a = sh * (0.018 + 0.095 * t * t);
-                self.fill_rounded_rect(
-                    x - spread_x,
-                    y - spread_top + y_off,
-                    w + spread_x * 2.0,
-                    h + spread_top + spread_bot,
-                    rad + spread_x * 0.85,
-                    Rgba::new(0.0, 0.0, 0.0, layer_a),
-                );
-            }
-        }
-
-        let art_tint = if ambient_opacity > 0.01 {
-            ambient_art.map(|a| a.tint)
-        } else {
-            None
-        };
-        self.ensure_capsule_brushes(preset, glass_alpha, specular, is_studio, art_tint);
-        let Some(ref cache) = self.capsule_brushes else {
-            return;
-        };
-        let is_liquid = cache.key.preset_id == 0;
-        let is_crystal = cache.key.preset_id == 3;
-        let spec = specular.clamp(0.0, 1.0);
-
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: rad,
-            radiusY: rad,
-        };
-
-        unsafe {
-            // 2. Base glass gradient fill (reusing cached brush — 0 COM alloc!)
-            if let Some(ref brush) = cache.base {
-                brush.SetStartPoint(D2D_POINT_2F { x, y });
-                brush.SetEndPoint(D2D_POINT_2F {
-                    x: x + w * if is_liquid { 0.12 } else { 0.35 },
-                    y: y + h,
-                });
-                self.dc.FillRoundedRectangle(&rr, brush);
-            }
-
-            // 3. Subtle translucent music video / album artwork sheen inside the glass capsule
-            // Uses pre-built ID2D1BitmapBrush -> FillRoundedRectangle (NO PushLayer offscreen target!)
-            if let Some(art) = ambient_art {
-                if ambient_opacity > 0.01 {
-                    if let Some(ref bg_brush) = art.backdrop_brush {
-                        let bg_op = if is_liquid || is_crystal {
-                            (ambient_opacity * 0.45).clamp(0.0, 0.34)
-                        } else {
-                            ambient_opacity.clamp(0.0, 0.65)
-                        };
-                        // Aspect-preserving center-crop ("cover") so the blurred album art NEVER
-                        // stretches when morphing between compact pill and expanded Now Playing!
-                        let scale =
-                            (w / art.backdrop_w.max(1.0)).max(h / art.backdrop_h.max(1.0));
-                        let drawn_w = art.backdrop_w * scale;
-                        let drawn_h = art.backdrop_h * scale;
-                        let mat = Matrix3x2 {
-                            M11: scale,
-                            M12: 0.0,
-                            M21: 0.0,
-                            M22: scale,
-                            M31: x + (w - drawn_w) * 0.5,
-                            M32: y + (h - drawn_h) * 0.5,
-                        };
-                        bg_brush.SetTransform(&mat);
-                        bg_brush.SetOpacity(bg_op);
-                        self.dc.FillRoundedRectangle(&rr, bg_brush);
-
-                        if let Some(ref scrim) = cache.scrim {
-                            scrim.SetStartPoint(D2D_POINT_2F { x, y });
-                            scrim.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                            self.dc.FillRoundedRectangle(&rr, scrim);
-                        }
-                    } else {
-                        let tint = art.tint;
-                        let amb_stops = [
-                            D2D1_GRADIENT_STOP { position: 0.0, color: tint.with_alpha(0.24).to_d2d() },
-                            D2D1_GRADIENT_STOP { position: 1.0, color: tint.with_alpha(0.0).to_d2d() },
-                        ];
-                        if let Some(brush) = self.make_radial_brush(&amb_stops) {
-                            brush.SetCenter(D2D_POINT_2F { x: x + w * 0.22, y: y + h * 0.38 });
-                            brush.SetRadiusX(w * 0.65);
-                            brush.SetRadiusY(h * 0.85);
-                            self.dc.FillRoundedRectangle(&rr, &brush);
-                        }
-                    }
-                }
-            }
-
-            // 4. Liquid Glass 3D Lens Optics (all reusing cached GPU brushes — 0 COM allocs!)
-            if spec > 0.02 {
-                if let Some(ref brush) = cache.sheen {
-                    brush.SetCenter(D2D_POINT_2F { x: x + w * 0.5, y: y - h * 0.06 });
-                    brush.SetRadiusX(w * 0.62);
-                    brush.SetRadiusY((h * 0.52).max(22.0));
-                    self.dc.FillRoundedRectangle(&rr, brush);
-                }
-
-                if let Some(ref brush) = cache.caustic {
-                    brush.SetCenter(D2D_POINT_2F { x: x + w * 0.5, y: y + h + h * 0.14 });
-                    brush.SetRadiusX(w * 0.56);
-                    brush.SetRadiusY((h * 0.52).max(20.0));
-                    self.dc.FillRoundedRectangle(&rr, brush);
-                }
-
-                if let Some(ref brush) = cache.cap_fresnel {
-                    let rx = (rad * 1.15).max(16.0);
-                    let ry = (h * 0.62).max(18.0);
-                    brush.SetRadiusX(rx);
-                    brush.SetRadiusY(ry);
-                    for cap_x in [x + 2.0, x + w - 2.0] {
-                        brush.SetCenter(D2D_POINT_2F { x: cap_x, y: y + h * 0.52 });
-                        self.dc.FillRoundedRectangle(&rr, brush);
-                    }
-                }
-
-                if let Some(ref brush) = cache.inner_bevel {
-                    let inner_rr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: x + 2.2,
-                            top: y + 2.2,
-                            right: (x + w - 2.2).max(x + 3.0),
-                            bottom: (y + h - 2.2).max(y + 3.0),
-                        },
-                        radiusX: (rad - 2.2).max(1.0),
-                        radiusY: (rad - 2.2).max(1.0),
-                    };
-                    brush.SetStartPoint(D2D_POINT_2F { x, y });
-                    brush.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                    self.dc.DrawRoundedRectangle(&inner_rr, brush, 1.6, None);
-                }
-
-                if is_liquid {
-                    let outer_rr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: x - 0.5,
-                            top: y - 0.5,
-                            right: x + w + 0.5,
-                            bottom: y + h + 0.5,
-                        },
-                        radiusX: rad + 0.5,
-                        radiusY: rad + 0.5,
-                    };
-                    self.set_brush(Rgba::u8(8, 16, 30, 0.30));
-                    self.dc.DrawRoundedRectangle(&outer_rr, &self.brush, 1.0, None);
-                }
-
-                if let Some(ref brush) = cache.rim {
-                    brush.SetStartPoint(D2D_POINT_2F { x, y });
-                    brush.SetEndPoint(D2D_POINT_2F { x: x + w, y: y + h });
-                    self.dc.DrawRoundedRectangle(
-                        &rr,
-                        brush,
-                        if is_liquid { 1.35 } else { 1.15 },
-                        None,
-                    );
-                }
-            }
-        }
-    }
-
-    /// Draws decoded album art with automatic black-bar trim + crisp `object-fit: cover` center-crop
-    /// via single-pass `ID2D1BitmapBrush` + `FillRoundedRectangle` (ZERO `PushLayer` / offscreen surface!).
-    pub fn draw_art_cover(&self, art: &DecodedArt, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        let cr = art.content_rect;
-        let cw = (cr.right - cr.left).max(1.0);
-        let ch = (cr.bottom - cr.top).max(1.0);
-        let src_aspect = cw / ch;
-        let dst_aspect = (w / h.max(1.0)).max(0.01);
-
-        let src = if src_aspect > dst_aspect {
-            let keep_w = ch * dst_aspect;
-            let dx = (cw - keep_w) * 0.5;
-            D2D_RECT_F {
-                left: cr.left + dx,
-                top: cr.top,
-                right: cr.right - dx,
-                bottom: cr.bottom,
-            }
-        } else {
-            let keep_h = cw / dst_aspect;
-            let dy = (ch - keep_h) * 0.5;
-            D2D_RECT_F {
-                left: cr.left,
-                top: cr.top + dy,
-                right: cr.right,
-                bottom: cr.bottom - dy,
-            }
-        };
-
-        let sw = (src.right - src.left).max(1.0);
-        let sh = (src.bottom - src.top).max(1.0);
-        let sx = w / sw;
-        let sy = h / sh;
-        let mat = Matrix3x2 {
-            M11: sx,
-            M12: 0.0,
-            M21: 0.0,
-            M22: sy,
-            M31: x - src.left * sx,
-            M32: y - src.top * sy,
-        };
-        let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: rad,
-            radiusY: rad,
-        };
-        unsafe {
-            art.art_brush.SetTransform(&mat);
-            art.art_brush.SetOpacity(1.0);
-            self.dc.FillRoundedRectangle(&rr, &art.art_brush);
-        }
-    }
-
-    fn ensure_wic(&mut self) -> Option<&IWICImagingFactory> {
-        if self.wic.is_none() {
-            self.wic = unsafe {
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
-            };
-        }
-        self.wic.as_ref()
-    }
-
-    /// Decodes raw PNG/JPEG/WebP album artwork bytes straight into a downscaled (<=160px) GPU ID2D1BitmapBrush,
-    /// auto-trims YouTube/Shorts black bars, and pre-builds a 7KB blurred backdrop brush!
-    pub fn decode_art(&mut self, bytes: &[u8]) -> Option<DecodedArt> {
-        let wic = self.ensure_wic()?.clone();
-        unsafe {
-            let stream = wic.CreateStream().ok()?;
-            stream.InitializeFromMemory(bytes).ok()?;
-            let decoder = wic
-                .CreateDecoderFromStream(
-                    &stream,
-                    std::ptr::null(),
-                    WICDecodeMetadataCacheOnDemand,
-                )
-                .ok()?;
-            let frame = decoder.GetFrame(0).ok()?;
-
-            let mut orig_w = 0u32;
-            let mut orig_h = 0u32;
-            let _ = frame.GetSize(&mut orig_w, &mut orig_h);
-            if orig_w == 0 || orig_h == 0 || orig_w > 4096 || orig_h > 4096 {
-                return None;
-            }
-
-            // Downscale oversized 1080p/2048px album covers to <=160px BEFORE pixel copy & GPU upload!
-            // Cuts VRAM from up to 16 MB down to ~100 KB with crisp Fant filtering.
-            const MAX_ART_DIM: u32 = 160;
-            let source: IWICBitmapSource = if orig_w > MAX_ART_DIM || orig_h > MAX_ART_DIM {
-                let scale = (MAX_ART_DIM as f32) / (orig_w.max(orig_h) as f32);
-                let tw = ((orig_w as f32 * scale).round() as u32).max(1);
-                let th = ((orig_h as f32 * scale).round() as u32).max(1);
-                let scaler = wic.CreateBitmapScaler().ok()?;
-                scaler
-                    .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
-                    .ok()?;
-                scaler.into()
-            } else {
-                frame.into()
-            };
-
-            let converter = wic.CreateFormatConverter().ok()?;
-            converter
-                .Initialize(
-                    &source,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeMedianCut,
-                )
-                .ok()?;
-
-            let mut w = 0u32;
-            let mut h = 0u32;
-            let _ = converter.GetSize(&mut w, &mut h);
-            if w == 0 || h == 0 {
-                return None;
-            }
-
-            let mut content_rect = D2D_RECT_F {
-                left: 0.0,
-                top: 0.0,
-                right: w as f32,
-                bottom: h as f32,
-            };
-            let mut tint = Rgba::u8(56, 189, 248, 1.0);
-            let mut backdrop_brush: Option<ID2D1BitmapBrush> = None;
-            let mut is_placeholder_icon = false;
-
-            const BW: u32 = 48;
-            const BH: u32 = 48;
-            let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-            };
-
-            let art_props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                ..Default::default()
-            };
-            let stride = w * 4;
-            let mut pixels = vec![0u8; (stride * h) as usize];
-            let copied_ok = converter
-                .CopyPixels(std::ptr::null(), stride, &mut pixels)
-                .is_ok();
-            if copied_ok {
-                is_placeholder_icon = is_transparent_corner_square_icon(&pixels, w, h);
-                let (l, t, r, b) = detect_content_bounds(&pixels, w, h);
-                content_rect = D2D_RECT_F {
-                    left: l as f32,
-                    top: t as f32,
-                    right: r as f32,
-                    bottom: b as f32,
-                };
-                tint = sample_average_tint(&pixels, w, h, l, t, r, b);
-
-                let blurred = build_blurred_backdrop(&pixels, w, h, l, t, r, b, BW, BH);
-                if let Ok(bg_bmp) = self.dc.CreateBitmap(
-                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
-                        width: BW,
-                        height: BH,
-                    },
-                    Some(blurred.as_ptr() as *const _),
-                    BW * 4,
-                    &art_props,
-                ) {
-                    let bg_base: ID2D1Bitmap = bg_bmp.into();
-                    if let Ok(bb) = ID2D1RenderTarget::CreateBitmapBrush(
-                        &self.dc,
-                        &bg_base,
-                        Some(&brush_props),
-                        None,
-                    ) {
-                        backdrop_brush = Some(bb);
-                    }
-                }
-            }
-
-            let bmp1 = if copied_ok {
-                self.dc
-                    .CreateBitmap(
-                        windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
-                            width: w,
-                            height: h,
-                        },
-                        Some(pixels.as_ptr() as *const _),
-                        stride,
-                        &art_props,
-                    )
-                    .ok()?
-            } else {
-                self.dc.CreateBitmapFromWicBitmap(&converter, None).ok()?
-            };
-            let bmp: ID2D1Bitmap = bmp1.into();
-            let art_brush =
-                ID2D1RenderTarget::CreateBitmapBrush(&self.dc, &bmp, Some(&brush_props), None)
-                    .ok()?;
-
-            Some(DecodedArt {
-                art_brush,
-                backdrop_brush,
-                backdrop_w: BW as f32,
-                backdrop_h: BH as f32,
-                content_rect,
-                tint,
-                is_placeholder_icon,
-            })
-        }
-    }
-
     fn get_text_format(
         &mut self,
         family: &str,
         size: f32,
         weight: u16,
         align: TextAlign,
-        wrap: bool,
     ) -> Option<IDWriteTextFormat> {
-        let fam_key = FontFamilyKey::from_name(family);
+        let fam = if family.trim().is_empty() {
+            "Segoe UI Variable Text"
+        } else {
+            family.trim()
+        };
         let key = TextFormatKey {
-            family: fam_key,
+            family: fam.to_string(),
             size_tenths: (size * 10.0).round() as u32,
             weight,
             align,
-            wrap,
         };
         if let Some(fmt) = self.format_cache.get(&key) {
             return Some(fmt.clone());
         }
-        if self.format_cache.len() > 64 {
+        if self.format_cache.len() > 32 {
             self.format_cache.clear();
         }
 
-        let use_embedded = matches!(key.family, FontFamilyKey::Inter | FontFamilyKey::Jakarta);
-        if use_embedded {
-            self.ensure_embedded_fonts();
-        }
-        let wide_family = to_wide(key.family.as_str());
-        let wide_locale = [b'e' as u16, b'n' as u16, b'-' as u16, b'U' as u16, b'S' as u16, 0];
+        let wide_family = to_wide(&key.family);
+        let wide_locale = [
+            b'e' as u16,
+            b'n' as u16,
+            b'-' as u16,
+            b'U' as u16,
+            b'S' as u16,
+            0,
+        ];
 
         unsafe {
-            let font_col = if use_embedded {
-                self.custom_fonts.as_ref()
-            } else {
-                None
-            };
             let fmt = self
                 .dwrite
                 .CreateTextFormat(
                     PCWSTR(wide_family.as_ptr()),
-                    font_col,
+                    None,
                     DWRITE_FONT_WEIGHT(weight.clamp(100, 900) as i32),
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
@@ -1637,29 +1464,18 @@ impl NativeRenderer {
             let ta = match align {
                 TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             };
             let _ = fmt.SetTextAlignment(ta);
-            let _ = fmt.SetParagraphAlignment(if wrap {
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-            } else {
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-            });
-            let _ = fmt.SetWordWrapping(if wrap {
-                DWRITE_WORD_WRAPPING_WRAP
-            } else {
-                DWRITE_WORD_WRAPPING_NO_WRAP
-            });
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
 
-            if !wrap {
-                if let Ok(ellipsis) = self.dwrite.CreateEllipsisTrimmingSign(&fmt) {
-                    let trim = DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        delimiter: 0,
-                        delimiterCount: 0,
-                    };
-                    let _ = fmt.SetTrimming(&trim, &ellipsis);
-                }
+            if let Ok(ellipsis) = self.dwrite.CreateEllipsisTrimmingSign(&fmt) {
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let _ = fmt.SetTrimming(&trim, &ellipsis);
             }
 
             self.format_cache.insert(key, fmt.clone());
@@ -1679,7 +1495,7 @@ impl NativeRenderer {
         if let Some(&w) = self.width_cache.get(&cache_key) {
             return w;
         }
-        let Some(fmt) = self.get_text_format(family, size, weight, TextAlign::Left, false) else {
+        let Some(fmt) = self.get_text_format(family, size, weight, TextAlign::Left) else {
             return text.len() as f32 * size * 0.55;
         };
         let measured = with_utf16(text, |wide| unsafe {
@@ -1694,428 +1510,11 @@ impl NativeRenderer {
             }
             text.len() as f32 * size * 0.55
         });
-        if self.width_cache.len() >= 256 {
+        if self.width_cache.len() >= 128 {
             self.width_cache.clear();
         }
         self.width_cache.insert(cache_key, measured);
         measured
-    }
-
-    /// Draws an authentic Apple Liquid Glass circular button using cached GPU gradient brushes (0 COM allocs/frame!).
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_glass_circle_btn(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        r: f32,
-        hovered: bool,
-        active: bool,
-        primary: bool,
-        accent: Rgba,
-    ) {
-        let key = GlassBtnKey {
-            is_circle: true,
-            hovered,
-            active,
-            primary,
-            accent_rgb: u32::from(self.github_dimmed),
-        };
-
-        if !self.btn_brushes.contains_key(&key) {
-            if self.btn_brushes.len() > 32 {
-                self.btn_brushes.clear();
-            }
-            let _ = accent;
-            let (top_col, mid_col, bot_col, rim_top, rim_bot) = if self.github_dimmed {
-                if primary {
-                    let top = if hovered { Rgba::u8(83, 155, 245, 0.34) } else { Rgba::u8(83, 155, 245, 0.24) };
-                    let bot = Rgba::u8(45, 51, 59, 0.92);
-                    (top, Rgba::u8(55, 62, 71, 0.94), bot, Rgba::u8(83, 155, 245, 0.85), Rgba::u8(68, 76, 86, 0.90))
-                } else if active {
-                    let top = if hovered { Rgba::u8(68, 76, 86, 0.95) } else { Rgba::u8(55, 62, 71, 0.94) };
-                    (top, Rgba::u8(45, 51, 59, 0.94), Rgba::u8(34, 39, 46, 0.95), Rgba::u8(118, 131, 144, 0.78), Rgba::u8(68, 76, 86, 0.88))
-                } else {
-                    let top = if hovered { Rgba::u8(55, 62, 71, 0.95) } else { Rgba::u8(45, 51, 59, 0.90) };
-                    (top, Rgba::u8(39, 44, 52, 0.90), Rgba::u8(34, 39, 46, 0.92), Rgba::u8(118, 131, 144, if hovered { 0.65 } else { 0.42 }), Rgba::u8(68, 76, 86, 0.85))
-                }
-            } else if primary {
-                let h: f32 = if hovered { 0.09 } else { 0.0 };
-                (
-                    Rgba::new(1.0, 1.0, 1.0, (0.38f32 + h).min(0.55)),
-                    Rgba::new(1.0, 1.0, 1.0, 0.22 + h * 0.6),
-                    Rgba::new(1.0, 1.0, 1.0, 0.14 + h * 0.5),
-                    Rgba::new(1.0, 1.0, 1.0, if hovered { 0.82 } else { 0.68 }),
-                    Rgba::new(1.0, 1.0, 1.0, 0.22),
-                )
-            } else if active {
-                let h = if hovered { 0.08 } else { 0.0 };
-                (
-                    Rgba::new(1.0, 1.0, 1.0, 0.30 + h),
-                    Rgba::new(1.0, 1.0, 1.0, 0.18 + h * 0.7),
-                    Rgba::new(1.0, 1.0, 1.0, 0.11 + h * 0.5),
-                    Rgba::new(1.0, 1.0, 1.0, if hovered { 0.68 } else { 0.56 }),
-                    Rgba::new(1.0, 1.0, 1.0, 0.20),
-                )
-            } else {
-                let h = if hovered { 0.11 } else { 0.0 };
-                (
-                    Rgba::new(1.0, 1.0, 1.0, 0.22 + h),
-                    Rgba::new(1.0, 1.0, 1.0, 0.11 + h * 0.7),
-                    Rgba::new(1.0, 1.0, 1.0, 0.06 + h * 0.5),
-                    Rgba::new(1.0, 1.0, 1.0, if hovered { 0.52 } else { 0.34 }),
-                    Rgba::new(1.0, 1.0, 1.0, 0.10),
-                )
-            };
-
-            let fill_b = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: top_col.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.48, color: mid_col.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: bot_col.to_d2d() },
-            ]);
-            let rim_b = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: rim_top.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.52, color: rim_bot.to_d2d() },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::new(1.0, 1.0, 1.0, if primary { 0.38 } else { 0.22 }).to_d2d(),
-                },
-            ]);
-            if let (Some(fb), Some(rb)) = (fill_b, rim_b) {
-                self.btn_brushes.insert(key, (fb, rb));
-            }
-        }
-
-        if let Some((fill_b, rim_b)) = self.btn_brushes.get(&key) {
-            let ell = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: r,
-                radiusY: r,
-            };
-            let rim_ell = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: (r - 0.55).max(1.0),
-                radiusY: (r - 0.55).max(1.0),
-            };
-            unsafe {
-                fill_b.SetStartPoint(D2D_POINT_2F { x: cx, y: cy - r });
-                fill_b.SetEndPoint(D2D_POINT_2F { x: cx, y: cy + r });
-                self.dc.FillEllipse(&ell, fill_b);
-
-                rim_b.SetStartPoint(D2D_POINT_2F { x: cx, y: cy - r });
-                rim_b.SetEndPoint(D2D_POINT_2F { x: cx, y: cy + r });
-                self.dc
-                    .DrawEllipse(&rim_ell, rim_b, if primary { 1.25 } else { 1.0 }, None);
-            }
-        }
-    }
-
-    /// Draws an authentic Apple Liquid Glass pill/badge surface using cached GPU gradient brushes (0 COM allocs/frame!).
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_glass_pill_btn(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        rad: f32,
-        hovered: bool,
-        active: bool,
-        accent: Rgba,
-    ) {
-        let key = GlassBtnKey {
-            is_circle: false,
-            hovered,
-            active,
-            primary: false,
-            accent_rgb: u32::from(self.github_dimmed),
-        };
-
-        if !self.btn_brushes.contains_key(&key) {
-            if self.btn_brushes.len() > 32 {
-                self.btn_brushes.clear();
-            }
-            let _ = accent;
-            let (top_col, bot_col, rim_top, rim_bot) = if self.github_dimmed {
-                if active {
-                    let top = if hovered { Rgba::u8(68, 76, 86, 0.96) } else { Rgba::u8(55, 62, 71, 0.94) };
-                    (top, Rgba::u8(45, 51, 59, 0.96), Rgba::u8(118, 131, 144, 0.78), Rgba::u8(68, 76, 86, 0.90))
-                } else {
-                    let top = if hovered { Rgba::u8(55, 62, 71, 0.94) } else { Rgba::u8(45, 51, 59, 0.88) };
-                    (top, Rgba::u8(34, 39, 46, 0.90), Rgba::u8(118, 131, 144, if hovered { 0.62 } else { 0.36 }), Rgba::u8(68, 76, 86, 0.85))
-                }
-            } else if active {
-                let hv = if hovered { 0.08 } else { 0.0 };
-                (
-                    Rgba::new(1.0, 1.0, 1.0, 0.28 + hv),
-                    Rgba::new(1.0, 1.0, 1.0, 0.13 + hv * 0.6),
-                    Rgba::new(1.0, 1.0, 1.0, if hovered { 0.66 } else { 0.54 }),
-                    Rgba::new(1.0, 1.0, 1.0, 0.18),
-                )
-            } else {
-                let hv = if hovered { 0.10 } else { 0.0 };
-                (
-                    Rgba::new(1.0, 1.0, 1.0, 0.18 + hv),
-                    Rgba::new(1.0, 1.0, 1.0, 0.07 + hv * 0.6),
-                    Rgba::new(1.0, 1.0, 1.0, if hovered { 0.44 } else { 0.28 }),
-                    Rgba::new(1.0, 1.0, 1.0, 0.10),
-                )
-            };
-            let fill_b = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: top_col.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: bot_col.to_d2d() },
-            ]);
-            let rim_b = self.make_linear_brush(&[
-                D2D1_GRADIENT_STOP { position: 0.0, color: rim_top.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.55, color: rim_bot.to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::new(1.0, 1.0, 1.0, 0.18).to_d2d() },
-            ]);
-            if let (Some(fb), Some(rb)) = (fill_b, rim_b) {
-                self.btn_brushes.insert(key, (fb, rb));
-            }
-        }
-
-        if let Some((fill_b, rim_b)) = self.btn_brushes.get(&key) {
-            let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: x,
-                    top: y,
-                    right: x + w,
-                    bottom: y + h,
-                },
-                radiusX: rad,
-                radiusY: rad,
-            };
-            let inner_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: x + 0.5,
-                    top: y + 0.5,
-                    right: x + w - 0.5,
-                    bottom: y + h - 0.5,
-                },
-                radiusX: (rad - 0.5).max(1.0),
-                radiusY: (rad - 0.5).max(1.0),
-            };
-            unsafe {
-                fill_b.SetStartPoint(D2D_POINT_2F { x, y });
-                fill_b.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                self.dc.FillRoundedRectangle(&rr, fill_b);
-
-                rim_b.SetStartPoint(D2D_POINT_2F { x, y });
-                rim_b.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                self.dc.DrawRoundedRectangle(&inner_rr, rim_b, 1.0, None);
-            }
-        }
-    }
-
-    /// Renders a multi-layer Apple Liquid Glass inner panel (translucent glass body, curved top
-    /// specular sheen, bottom album-art caustic glow, inner bevel & prismatic diagonal glass rim)
-    /// with ZERO per-frame COM allocations!
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_liquid_glass_panel(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        rad: f32,
-        tint: Rgba,
-        specular_intensity: f32,
-    ) {
-        if w <= 2.0 || h <= 2.0 {
-            return;
-        }
-        let spec = specular_intensity.clamp(0.0, 1.0);
-        let tint_rgb = tint.rgb_key();
-        let spec_q = (spec * 100.0).round() as u8;
-
-        let need_rebuild = match self.glass_panel_brushes {
-            Some(ref c) => {
-                c.tint_rgb != tint_rgb
-                    || c.spec_q != spec_q
-                    || c.github_dimmed != self.github_dimmed
-            }
-            None => true,
-        };
-        if need_rebuild {
-            let (body, sheen, caustic, bevel, rim) = if self.github_dimmed {
-                let b = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(45, 51, 59, 0.92).to_d2d() },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(34, 39, 46, 0.94).to_d2d() },
-                ]);
-                let rm = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::u8(68, 76, 86, 0.92).to_d2d() },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::u8(68, 76, 86, 0.82).to_d2d() },
-                ]);
-                (b, None, None, None, rm)
-            } else {
-                let body = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: Rgba::new(
-                            0.72 + tint.r * 0.28,
-                            0.76 + tint.g * 0.24,
-                            0.82 + tint.b * 0.18,
-                            0.15 + 0.05 * spec,
-                        )
-                        .to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.48,
-                        color: Rgba::new(tint.r * 0.18, tint.g * 0.18, tint.b * 0.22, 0.22).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: Rgba::new(
-                            0.50 + tint.r * 0.50,
-                            0.55 + tint.g * 0.45,
-                            0.62 + tint.b * 0.38,
-                            0.11 + 0.04 * spec,
-                        )
-                        .to_d2d(),
-                    },
-                ]);
-                let sheen = self.make_radial_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.55,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.06 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
-                    },
-                ]);
-                let caustic = self.make_radial_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: tint.with_alpha(0.18 * (0.4 + 0.6 * spec)).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: tint.with_alpha(0.0).to_d2d(),
-                    },
-                ]);
-                let bevel = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.22 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.35,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.0).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: Rgba::new(0.0, 0.0, 0.0, 0.12).to_d2d(),
-                    },
-                ]);
-                let rim = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.16 + 0.36 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.45,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.08 + 0.06 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.80,
-                        color: tint.with_alpha(0.12 + 0.18 * spec).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: Rgba::new(1.0, 1.0, 1.0, 0.14 + 0.22 * spec).to_d2d(),
-                    },
-                ]);
-                (body, sheen, caustic, bevel, rim)
-            };
-            self.glass_panel_brushes = Some(GlassPanelCache {
-                tint_rgb,
-                spec_q,
-                github_dimmed: self.github_dimmed,
-                body,
-                sheen,
-                caustic,
-                bevel,
-                rim,
-            });
-        }
-
-        let r_clamped = rad.min(w * 0.5).min(h * 0.5).max(1.0);
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            },
-            radiusX: r_clamped,
-            radiusY: r_clamped,
-        };
-        let bevel_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x + 1.5,
-                top: y + 1.5,
-                right: x + w - 1.5,
-                bottom: y + h - 1.5,
-            },
-            radiusX: (r_clamped - 1.5).max(1.0),
-            radiusY: (r_clamped - 1.5).max(1.0),
-        };
-        let rim_rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x + 0.5,
-                top: y + 0.5,
-                right: x + w - 0.5,
-                bottom: y + h - 0.5,
-            },
-            radiusX: (r_clamped - 0.5).max(1.0),
-            radiusY: (r_clamped - 0.5).max(1.0),
-        };
-
-        if let Some(ref c) = self.glass_panel_brushes {
-            unsafe {
-                if let Some(ref b) = c.body {
-                    b.SetStartPoint(D2D_POINT_2F { x, y });
-                    b.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                    self.dc.FillRoundedRectangle(&rr, b);
-                }
-                if let Some(ref sh) = c.sheen {
-                    sh.SetCenter(D2D_POINT_2F {
-                        x: x + w * 0.5,
-                        y: y - h * 0.15,
-                    });
-                    sh.SetRadiusX(w * 0.58);
-                    sh.SetRadiusY(h * 0.62);
-                    self.dc.FillRoundedRectangle(&rr, sh);
-                }
-                if let Some(ref ca) = c.caustic {
-                    ca.SetCenter(D2D_POINT_2F {
-                        x: x + w * 0.5,
-                        y: y + h * 1.15,
-                    });
-                    ca.SetRadiusX(w * 0.52);
-                    ca.SetRadiusY(h * 0.58);
-                    self.dc.FillRoundedRectangle(&rr, ca);
-                }
-                if let Some(ref bv) = c.bevel {
-                    bv.SetStartPoint(D2D_POINT_2F { x, y });
-                    bv.SetEndPoint(D2D_POINT_2F { x, y: y + h });
-                    self.dc.DrawRoundedRectangle(&bevel_rr, bv, 1.0, None);
-                }
-                if let Some(ref rm) = c.rim {
-                    rm.SetStartPoint(D2D_POINT_2F { x, y });
-                    rm.SetEndPoint(D2D_POINT_2F {
-                        x: x + w,
-                        y: y + h,
-                    });
-                    self.dc.DrawRoundedRectangle(&rim_rr, rm, 1.05, None);
-                }
-            }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2136,7 +1535,7 @@ impl NativeRenderer {
         if text.is_empty() || w <= 1.0 || h <= 1.0 || color.a <= 0.001 {
             return;
         }
-        let Some(fmt) = self.get_text_format(family, size, weight, align, false) else {
+        let Some(fmt) = self.get_text_format(family, size, weight, align) else {
             return;
         };
         let sx = x.round();
@@ -2144,12 +1543,9 @@ impl NativeRenderer {
         with_utf16(text, |wide| unsafe {
             if crisp_shadow {
                 if let Ok(layout) = self.dwrite.CreateTextLayout(wide, &fmt, w, h) {
-                    self.set_brush(Rgba::new(0.0, 0.0, 0.0, 0.54 * color.a));
+                    self.set_brush(Rgba::new(0.0, 0.0, 0.0, 0.10 * color.a));
                     self.dc.DrawTextLayout(
-                        D2D_POINT_2F {
-                            x: sx,
-                            y: sy + 0.85,
-                        },
+                        D2D_POINT_2F { x: sx, y: sy + 0.6 },
                         &layout,
                         &self.brush,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -2177,350 +1573,27 @@ impl NativeRenderer {
                 &rect,
                 &self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_MEASURING_MODE_NATURAL,
             );
         });
     }
 }
 
-/// Detects browser fallback app icons (Chrome, Edge, Brave, Opera, Cốc Cốc):
-/// square icons whose 4 corners are completely transparent (alpha < 20), unlike opaque album art.
-fn is_transparent_corner_square_icon(pixels: &[u8], w: u32, h: u32) -> bool {
-    if w < 16 || h < 16 || (w as i32 - h as i32).abs() > 2 {
-        return false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_hex_never_panics_on_multibyte_6byte_unicode_strings() {
+        let valid = Rgba::from_hex("#0EA5E9", 1.0);
+        assert!((valid.r - 14.0 / 255.0).abs() < 0.001);
+        // Chuỗi 6 byte UTF-8 (trước đây panic khi cắt &s[0..2] giữa ký tự!)
+        let uni6 = "đỏ!"; // đ(2) + ỏ(3) + !(1) = 6 bytes
+        assert_eq!(uni6.len(), 6);
+        let fallback = Rgba::from_hex(uni6, 0.8);
+        assert!((fallback.r - 56.0 / 255.0).abs() < 0.001);
+        assert!((fallback.a - 0.8).abs() < 0.001);
+        let invalid = Rgba::from_hex("#zzzzzz", 1.0);
+        assert!((invalid.b - 248.0 / 255.0).abs() < 0.001);
     }
-    let alpha_at = |x: u32, y: u32| -> u8 {
-        let idx = ((y * w + x) * 4 + 3) as usize;
-        pixels.get(idx).copied().unwrap_or(255)
-    };
-    let corners = [
-        (0, 0),
-        (w - 1, 0),
-        (0, h - 1),
-        (w - 1, h - 1),
-        (1, 1),
-        (w - 2, 1),
-        (1, h - 2),
-        (w - 2, h - 2),
-    ];
-    corners.iter().all(|&(x, y)| alpha_at(x, y) < 20)
-}
-
-/// Automatically trims black letterbox (top/bottom) and pillarbox (left/right) bars
-/// from YouTube 4:3/16:9 and YouTube Shorts thumbnails while protecting dark album covers.
-fn detect_content_bounds(pixels: &[u8], w: u32, h: u32) -> (u32, u32, u32, u32) {
-    if w < 16 || h < 16 {
-        return (0, 0, w, h);
-    }
-
-    let is_dark = |x: u32, y: u32| -> bool {
-        let idx = ((y * w + x) * 4) as usize;
-        if idx + 2 >= pixels.len() {
-            return true;
-        }
-        pixels[idx] < 16 && pixels[idx + 1] < 16 && pixels[idx + 2] < 16
-    };
-
-    let row_is_bar = |y: u32| -> bool {
-        let step = (w / 32).max(1);
-        let mut dark = 0u32;
-        let mut total = 0u32;
-        let mut x = 0;
-        while x < w {
-            if is_dark(x, y) {
-                dark += 1;
-            }
-            total += 1;
-            x += step;
-        }
-        total > 0 && (dark * 100 / total) >= 92
-    };
-
-    let col_is_bar = |x: u32| -> bool {
-        let step = (h / 32).max(1);
-        let mut dark = 0u32;
-        let mut total = 0u32;
-        let mut y = 0;
-        while y < h {
-            if is_dark(x, y) {
-                dark += 1;
-            }
-            total += 1;
-            y += step;
-        }
-        total > 0 && (dark * 100 / total) >= 92
-    };
-
-    let mut top = 0u32;
-    while top < h / 2 && row_is_bar(top) {
-        top += 1;
-    }
-    let mut bottom = h;
-    while bottom > h / 2 && bottom > top + 1 && row_is_bar(bottom - 1) {
-        bottom -= 1;
-    }
-
-    let mut left = 0u32;
-    while left < w / 2 && col_is_bar(left) {
-        left += 1;
-    }
-    let mut right = w;
-    while right > w / 2 && right > left + 1 && col_is_bar(right - 1) {
-        right -= 1;
-    }
-
-    // Safety fallback if the artwork itself is pitch-black
-    if right.saturating_sub(left) < w / 4 || bottom.saturating_sub(top) < h / 4 {
-        return (0, 0, w, h);
-    }
-    (left, top, right, bottom)
-}
-
-/// Builds a tiny pre-blurred & slightly saturated PBGRA backdrop texture for buttery 240Hz glass bleed.
-#[allow(clippy::too_many_arguments)]
-fn build_blurred_backdrop(
-    pixels: &[u8],
-    w: u32,
-    h: u32,
-    l: u32,
-    t: u32,
-    r: u32,
-    b: u32,
-    bw: u32,
-    bh: u32,
-) -> Vec<u8> {
-    let cw = (r.saturating_sub(l)).max(1);
-    let ch = (b.saturating_sub(t)).max(1);
-
-    let src_aspect = cw as f32 / ch as f32;
-    let dst_aspect = bw as f32 / bh as f32;
-    let (sl, st, sw, sh) = if src_aspect > dst_aspect {
-        let keep_w = ch as f32 * dst_aspect;
-        (l as f32 + (cw as f32 - keep_w) * 0.5, t as f32, keep_w, ch as f32)
-    } else {
-        let keep_h = cw as f32 / dst_aspect;
-        (l as f32, t as f32 + (ch as f32 - keep_h) * 0.5, cw as f32, keep_h)
-    };
-
-    let mut buf = vec![0u8; (bw * bh * 4) as usize];
-    for dy in 0..bh {
-        let sy = (st + ((dy as f32 + 0.5) / bh as f32) * sh).clamp(0.0, (h - 1) as f32) as u32;
-        for dx in 0..bw {
-            let sx = (sl + ((dx as f32 + 0.5) / bw as f32) * sw).clamp(0.0, (w - 1) as f32) as u32;
-            let si = ((sy * w + sx) * 4) as usize;
-            let di = ((dy * bw + dx) * 4) as usize;
-            if si + 3 < pixels.len() {
-                buf[di] = pixels[si];
-                buf[di + 1] = pixels[si + 1];
-                buf[di + 2] = pixels[si + 2];
-                buf[di + 3] = 255;
-            }
-        }
-    }
-
-    let mut tmp = vec![0u8; buf.len()];
-    for _ in 0..2 {
-        for y in 0..bh {
-            for x in 0..bw {
-                let mut sb = 0u32;
-                let mut sg = 0u32;
-                let mut sr = 0u32;
-                let mut cnt = 0u32;
-                let x0 = x.saturating_sub(3);
-                let x1 = (x + 3).min(bw - 1);
-                for kx in x0..=x1 {
-                    let i = ((y * bw + kx) * 4) as usize;
-                    sb += buf[i] as u32;
-                    sg += buf[i + 1] as u32;
-                    sr += buf[i + 2] as u32;
-                    cnt += 1;
-                }
-                let o = ((y * bw + x) * 4) as usize;
-                tmp[o] = (sb / cnt) as u8;
-                tmp[o + 1] = (sg / cnt) as u8;
-                tmp[o + 2] = (sr / cnt) as u8;
-                tmp[o + 3] = 255;
-            }
-        }
-        for y in 0..bh {
-            let y0 = y.saturating_sub(3);
-            let y1 = (y + 3).min(bh - 1);
-            for x in 0..bw {
-                let mut sb = 0u32;
-                let mut sg = 0u32;
-                let mut sr = 0u32;
-                let mut cnt = 0u32;
-                for ky in y0..=y1 {
-                    let i = ((ky * bw + x) * 4) as usize;
-                    sb += tmp[i] as u32;
-                    sg += tmp[i + 1] as u32;
-                    sr += tmp[i + 2] as u32;
-                    cnt += 1;
-                }
-                let o = ((y * bw + x) * 4) as usize;
-                buf[o] = (sb / cnt) as u8;
-                buf[o + 1] = (sg / cnt) as u8;
-                buf[o + 2] = (sr / cnt) as u8;
-                buf[o + 3] = 255;
-            }
-        }
-    }
-
-    for px in buf.as_chunks_mut::<4>().0 {
-        let b = px[0] as f32;
-        let g = px[1] as f32;
-        let r = px[2] as f32;
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        px[0] = (luma + (b - luma) * 1.35).clamp(0.0, 255.0) as u8;
-        px[1] = (luma + (g - luma) * 1.35).clamp(0.0, 255.0) as u8;
-        px[2] = (luma + (r - luma) * 1.35).clamp(0.0, 255.0) as u8;
-        px[3] = 255;
-    }
-
-    buf
-}
-
-/// Extracts the dominant vibrant color from trimmed album art using 12 hue buckets
-/// weighted by saturation^2 and balanced luminance (so glass tints pop richly instead of muddy grey/brown!).
-fn sample_average_tint(
-    pixels: &[u8],
-    w: u32,
-    _h: u32,
-    l: u32,
-    t: u32,
-    r: u32,
-    b: u32,
-) -> Rgba {
-    let cw = (r.saturating_sub(l)).max(1);
-    let ch = (b.saturating_sub(t)).max(1);
-    let step_x = (cw / 24).max(1);
-    let step_y = (ch / 24).max(1);
-
-    let mut bins = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 12];
-    let mut avg_r = 0.0f32;
-    let mut avg_g = 0.0f32;
-    let mut avg_b = 0.0f32;
-    let mut count = 0u64;
-
-    let mut y = t;
-    while y < b {
-        let mut x = l;
-        while x < r {
-            let idx = ((y * w + x) * 4) as usize;
-            if idx + 3 < pixels.len() {
-                let pb = pixels[idx] as f32 / 255.0;
-                let pg = pixels[idx + 1] as f32 / 255.0;
-                let pr = pixels[idx + 2] as f32 / 255.0;
-                avg_r += pr;
-                avg_g += pg;
-                avg_b += pb;
-                count += 1;
-
-                let max = pr.max(pg).max(pb);
-                let min = pr.min(pg).min(pb);
-                let delta = max - min;
-                if max >= 0.10 && min <= 0.92 && delta >= 0.04 {
-                    let lum = (max + min) * 0.5;
-                    let sat = delta / (1.0 - (2.0 * lum - 1.0).abs()).max(0.001);
-                    if sat >= 0.14 {
-                        let mut hue = if (max - pr).abs() < 1e-5 {
-                            60.0 * (((pg - pb) / delta) % 6.0)
-                        } else if (max - pg).abs() < 1e-5 {
-                            60.0 * (((pb - pr) / delta) + 2.0)
-                        } else {
-                            60.0 * (((pr - pg) / delta) + 4.0)
-                        };
-                        if hue < 0.0 {
-                            hue += 360.0;
-                        }
-                        let bin = ((hue / 30.0) as usize) % 12;
-                        let wt = (0.20 + sat * sat * 3.2) * (1.0 - (lum - 0.5).abs() * 1.1).max(0.18);
-                        bins[bin].0 += wt;
-                        bins[bin].1 += pr * wt;
-                        bins[bin].2 += pg * wt;
-                        bins[bin].3 += pb * wt;
-                    }
-                }
-            }
-            x += step_x;
-        }
-        y += step_y;
-    }
-
-    if count == 0 {
-        return Rgba::u8(56, 189, 248, 1.0);
-    }
-
-    let mut best_idx = 0usize;
-    let mut best_score = 0.0f32;
-    for i in 0..12 {
-        let prev = (i + 11) % 12;
-        let next = (i + 1) % 12;
-        let score = bins[i].0 + 0.35 * (bins[prev].0 + bins[next].0);
-        if score > best_score {
-            best_score = score;
-            best_idx = i;
-        }
-    }
-
-    let (mut fr, mut fg, mut fb) = if bins[best_idx].0 > 0.8 {
-        let wsum = bins[best_idx].0;
-        (bins[best_idx].1 / wsum, bins[best_idx].2 / wsum, bins[best_idx].3 / wsum)
-    } else {
-        let inv = 1.0 / (count as f32);
-        (avg_r * inv, avg_g * inv, avg_b * inv)
-    };
-
-    // Vibrancy boost so album-art glass tint looks luminous & authentic
-    let luma = 0.299 * fr + 0.587 * fg + 0.114 * fb;
-    fr = (luma + (fr - luma) * 1.32).clamp(0.0, 1.0);
-    fg = (luma + (fg - luma) * 1.32).clamp(0.0, 1.0);
-    fb = (luma + (fb - luma) * 1.32).clamp(0.0, 1.0);
-
-    Rgba::new(fr, fg, fb, 1.0)
-}
-
-fn load_embedded_fonts(
-    dwrite: &IDWriteFactory,
-) -> (
-    Option<IDWriteInMemoryFontFileLoader>,
-    Option<IDWriteFontCollection>,
-) {
-    unsafe {
-        let Ok(factory5): Result<IDWriteFactory5, _> = dwrite.cast() else {
-            return (None, None);
-        };
-        let Ok(loader) = factory5.CreateInMemoryFontFileLoader() else {
-            return (None, None);
-        };
-        if factory5.RegisterFontFileLoader(&loader).is_err() {
-            return (None, None);
-        }
-        let Ok(builder) = factory5.CreateFontSetBuilder() else {
-            return (Some(loader), None);
-        };
-        for bytes in [FONT_INTER, FONT_JAKARTA] {
-            if let Ok(ff) = loader.CreateInMemoryFontFileReference(
-                &factory5,
-                bytes.as_ptr() as *const _,
-                bytes.len() as u32,
-                None,
-            ) {
-                let _ = builder.AddFontFile(&ff);
-            }
-        }
-        let Ok(font_set) = builder.CreateFontSet() else {
-            return (Some(loader), None);
-        };
-        let Ok(col1) = factory5.CreateFontCollectionFromFontSet(&font_set) else {
-            return (Some(loader), None);
-        };
-        let col: Option<IDWriteFontCollection> = col1.cast().ok();
-        (Some(loader), col)
-    }
-}
-
-#[allow(dead_code)]
-pub fn rect_size(r: RECT) -> (u32, u32) {
-    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
 }

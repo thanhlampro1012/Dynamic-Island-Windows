@@ -31,7 +31,7 @@ jobs:
             "-C", "link-arg=/PDBALTPATH:dynamic-rust.pdb"
           )
           $env:CARGO_ENCODED_RUSTFLAGS = ($flags -join $sep)
-          cargo build --release
+          cargo build --release --locked
 
       - name: Rename portable binary
         shell: pwsh
@@ -42,7 +42,13 @@ jobs:
       - name: Build Microsoft Store MSIX
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME -match '^v(\d+)\.(\d+)\.(\d+)$') { "$($Matches[1]).$($Matches[2]).$($Matches[3]).0" } else { "1.0.0.0" }
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'dynamic-rust'
+          if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw "MSIX requires a three-part package version" }
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$($package.version)") {
+            throw "Release tag does not match Cargo.toml"
+          }
+          $ver = "$($package.version).0"
           ./packaging/build-msix.ps1 -Version $ver -SkipBuild
           Copy-Item "dist/Rustamic_$($ver)_x64.msix" "Dynamic-Island-Windows-$($ver)-x64.msix"
 
