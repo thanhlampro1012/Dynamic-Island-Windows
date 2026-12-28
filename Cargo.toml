@@ -1,6 +1,6 @@
 [package]
 name = "dynamic-rust"
-version = "1.9.2"
+version = "1.9.3"
 description = "Lightweight PieWheel Companion — Kensaku Document Search, Quick Notes & PieWheel HUD"
 authors = ["AndrewNg (AndrewQng) <https://github.com/AndrewQng>"]
 license = "GPL-3.0-only"

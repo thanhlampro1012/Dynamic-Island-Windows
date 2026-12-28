@@ -442,6 +442,30 @@ impl NotifyStore {
         false
     }
 
+    /// Hiện `text` thay cho nội dung tin `id` trên popup. Tin gốc trong khay không đổi.
+    pub fn show_notice(&mut self, id: u64, text: &str, now: Instant, popup_ms: u64) -> bool {
+        let Some(mut item) = self.items.iter().find(|it| it.id == id).cloned() else {
+            return false;
+        };
+        item.body = text.to_string();
+        let open = self.popup.as_ref().filter(|p| !p.is_leaving(now));
+        let (enter_at, swapped_at) = open.map_or((now, None), |p| (p.enter_at, Some(now)));
+        self.open_app = None;
+        self.popover_opened_at = None;
+        self.close_popover_at = None;
+        self.hovering_app = None;
+        self.popup = Some(ActivePopup {
+            item,
+            shown_at: now,
+            expires_at: now + Duration::from_millis(popup_ms),
+            duration_ms: popup_ms,
+            paused_remaining_ms: None,
+            enter_at,
+            swapped_at,
+        });
+        true
+    }
+
     /// Xóa 1 tin theo ID (khi bấm mở hoặc bấm `×`), trả về bản sao tin đã xóa.
     pub fn remove_item(&mut self, id: u64) -> Option<NotifyItem> {
         let pos = self.items.iter().position(|it| it.id == id)?;

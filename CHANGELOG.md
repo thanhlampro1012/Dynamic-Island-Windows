@@ -2,6 +2,13 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.3 (2026-12-28)
+
+- Reply chỉ tự gõ khi tiêu đề cửa sổ có đúng tên người nhận. Nếu không chắc, app mở ứng dụng, chép sẵn câu trả lời và báo "Đã chép · chọn đúng người rồi Ctrl+V". Trước đây `Enter` có thể điền vào cuộc trò chuyện Zalo đang mở, dù là của người khác.
+- Chờ nhả `Ctrl`, `Shift`, `Alt`, `Win` và `Enter` rồi mới gõ. Trước đây giữ `Ctrl` hơi lâu làm mất chữ mà app vẫn báo thành công.
+- Nhận đúng tên khi tiêu đề có số tin chưa đọc, như "(1) Minh Anh | Messenger".
+- Luôn báo khi Reply chưa gõ xong, và giữ bản nháp trên tin đó.
+
 ## v1.9.2 (2026-12-28)
 
 - Nhận tin mới sau vài trăm ms thay vì vài giây. App chỉ đọc số thứ tự tin mới từ dữ liệu thông báo của Windows, không hỏi lại cả danh sách mỗi 1,5 giây, nên dịch vụ thông báo của Windows không còn tốn CPU liên tục.

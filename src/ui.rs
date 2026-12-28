@@ -535,6 +535,10 @@ impl UiState {
         if let Some(it) = self.notify.items.iter().find(|it| it.id == item_id) {
             self.reply_app_id = it.app_id.clone();
             self.reply_tag = it.tag.clone();
+            // Popup có thể đang hiện dòng báo kết quả lần gửi trước.
+            if let Some(p) = self.notify.popup.as_mut().filter(|p| p.item.id == item_id) {
+                p.item = it.clone();
+            }
         } else {
             return;
         }
@@ -567,6 +571,21 @@ impl UiState {
         }
         self.dirty = true;
         ok
+    }
+
+    /// Báo kết quả Reply ngay trên popup của tin đó.
+    pub fn show_reply_notice(&mut self, id: u64, text: &str) {
+        // Đang gõ câu khác thì không che ô nhập.
+        if self.is_replying() {
+            return;
+        }
+        let ms = self.config.notify_popup_ms.max(5000);
+        if self.notify.show_notice(id, text, Instant::now(), ms) {
+            self.popup_hovered = false;
+            self.measured_height = None;
+            self.recompute_notify_layout();
+            self.dirty = true;
+        }
     }
 
     pub fn close_notify_reply(&mut self) -> bool {
@@ -4551,6 +4570,37 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn failed_reply_is_reported_and_keeps_the_draft() {
+        let mut ui = UiState::new(AppConfig::default());
+        ui.push_notification(NotifyInput {
+            app_id: "zalo".into(),
+            app_name: "Zalo".into(),
+            badge: "Z".into(),
+            accent_hex: "#0068FF".into(),
+            title: "Minh Anh".into(),
+            body: "Chiều 3h họp nhé".into(),
+            time_hm: "15:00".into(),
+            tag: None,
+            target_hint: "zalo".into(),
+            win_notif_id: Some(77),
+            is_error: false,
+        });
+        let id = ui.notify.items[0].id;
+        let body = |ui: &UiState| ui.notify.popup.as_ref().unwrap().item.body.clone();
+        assert!(!ui.finish_notify_reply(id, "Ok nhé".into(), false));
+        ui.show_reply_notice(id, "Đã chép");
+        assert_eq!(body(&ui), "Đã chép");
+        assert_eq!(ui.notify.items[0].body, "Chiều 3h họp nhé");
+
+        // Mở lại Reply: popup trở về tin gốc, chữ đã gõ vẫn còn, dòng báo không chen vào.
+        ui.start_notify_reply(id, true);
+        assert_eq!(body(&ui), "Chiều 3h họp nhé");
+        assert_eq!(ui.edit_buffer, "Ok nhé");
+        ui.show_reply_notice(id, "Đã chép");
+        assert_eq!(body(&ui), "Chiều 3h họp nhé");
     }
 
     #[test]

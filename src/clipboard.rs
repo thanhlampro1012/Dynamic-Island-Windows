@@ -50,7 +50,7 @@ pub fn read_clipboard_text() -> Option<String> {
     }
 }
 
-/// Ghi chuỗi UTF-16 vào clipboard Windows (dùng cho nút Chép đường dẫn tài liệu).
+/// Ghi chuỗi UTF-16 vào clipboard Windows (chép đường dẫn tài liệu, hoặc câu trả lời chưa gõ hộ được).
 pub fn write_clipboard_text(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * std::mem::size_of::<u16>();
@@ -65,8 +65,14 @@ pub fn write_clipboard_text(text: &str) -> bool {
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         let _ = GlobalUnlock(hmem);
 
-        if OpenClipboard(HWND::default()).is_err() {
-            return false;
+        // App khác có thể đang giữ clipboard trong chốc lát.
+        let mut tries = 0;
+        while OpenClipboard(HWND::default()).is_err() {
+            tries += 1;
+            if tries >= 5 {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
         let _guard = ClipboardGuard;
         if EmptyClipboard().is_err() {

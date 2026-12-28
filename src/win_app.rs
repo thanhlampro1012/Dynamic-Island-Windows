@@ -231,7 +231,7 @@ struct PendingReply {
     item_id: u64,
     win_id: Option<u32>,
     text: String,
-    result: std::sync::mpsc::Receiver<bool>,
+    result: std::sync::mpsc::Receiver<system::ReplyOutcome>,
 }
 
 struct AppContext {
@@ -612,6 +612,19 @@ fn set_window_focusable(hwnd: HWND, focusable: bool) {
             }
         }
     }
+}
+
+fn show_reply_outcome(ctx: &mut AppContext, item_id: u64, outcome: system::ReplyOutcome) {
+    use system::ReplyOutcome::*;
+    let tr = crate::i18n::tr(crate::i18n::Lang::from_code(&ctx.ui.config.language));
+    let text = match outcome {
+        Typed => return,
+        Copied => tr.reply_copied,
+        CopiedOnly => tr.reply_copied_only,
+        Interrupted => tr.reply_interrupted,
+        Failed => tr.reply_failed,
+    };
+    ctx.ui.show_reply_notice(item_id, text);
 }
 
 fn focus_input_now(ctx: &mut AppContext) {
@@ -1303,8 +1316,8 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                         &title_hint,
                         text.clone(),
                         auto_enter,
-                        move |ok| {
-                            if tx.send(ok).is_ok() {
+                        move |outcome| {
+                            if tx.send(outcome).is_ok() {
                                 unsafe {
                                     let _ = PostMessageW(
                                         HWND(hwnd as *mut _),
@@ -1326,6 +1339,7 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
                     });
                 } else {
                     ctx.ui.finish_notify_reply(item_id, text, false);
+                    show_reply_outcome(ctx, item_id, system::ReplyOutcome::Failed);
                 }
                 sync_taskbar_poll_timer(ctx);
                 sync_gpu_release_timer(ctx);
@@ -1776,10 +1790,11 @@ unsafe extern "system" fn wnd_proc(
                 let Some(pending) = ctx.pending_reply.as_ref() else {
                     return;
                 };
-                let Ok(ok) = pending.result.try_recv() else {
+                let Ok(outcome) = pending.result.try_recv() else {
                     return;
                 };
                 if let Some(pending) = ctx.pending_reply.take() {
+                    let ok = outcome == system::ReplyOutcome::Typed;
                     if ctx
                         .ui
                         .finish_notify_reply(pending.item_id, pending.text, ok)
@@ -1788,6 +1803,7 @@ unsafe extern "system" fn wnd_proc(
                             ctx.notif_watcher.remove_win_notifications(vec![wid]);
                         }
                     }
+                    show_reply_outcome(ctx, pending.item_id, outcome);
                     sync_taskbar_poll_timer(ctx);
                     sync_gpu_release_timer(ctx);
                 }

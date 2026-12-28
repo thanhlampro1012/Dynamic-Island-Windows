@@ -16,7 +16,7 @@ To provide its features, the app accesses the following strictly on your compute
 |---|---|
 | Windows Action Center toast notifications (`UserNotificationListener`) & local IPC notifications (`WM_COPYDATA`) from AI hooks / PieWheel | Display Liquid Glass notification popups, taskbar unread badges, and hover popovers. Kept in RAM only while running; never uploaded. |
 | IDs of new notifications in the local Windows notification database (`wpndatabase.db`) | Read-only check for new items. Only the numeric ID is read; the content is fetched through `UserNotificationListener` with the permission you granted. |
-| Running window titles, executable paths, foreground window, keyboard focus and app icons | Render icons and check the destination before entering text. Quick Reply uses Windows keyboard input. It cannot confirm delivery to the recipient. |
+| Running window titles, executable paths, foreground window, keyboard focus and app icons | Render icons and check the destination before entering text. Quick Reply uses Windows keyboard input. It cannot confirm delivery to the recipient. If the recipient cannot be confirmed, your reply is placed on the Windows clipboard, replacing its content, so you can paste it yourself. |
 | Notification history | The last 50 notifications (sender, app, text, time) are kept in RAM so you can review them. They are never written to disk, are lost on exit, and can be cleared from the history panel. |
 | Quick Reply and Quick Note drafts | If you close the box or input fails, reopening it can recover the text from memory. Drafts are never saved to disk and are lost on exit. |
 | Foreground window bounds (same monitor) & Taskbar geometry (`Shell_TrayWnd`) | Fullscreen Auto-Hide and 1:1 Auto-Hide Taskbar alignment. |

@@ -3,6 +3,7 @@ use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use windows::core::{implement, w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND,
@@ -33,8 +34,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_RETURN,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
@@ -780,26 +782,46 @@ fn reply_focus() -> Option<ReplyFocus> {
             window: hwnd.0 as isize,
             control: gui.hwndFocus.0 as isize,
             process: pid,
-            title: String::from_utf16_lossy(&title[..len as usize]).to_lowercase(),
+            title: strip_unread_count(&String::from_utf16_lossy(&title[..len as usize]))
+                .to_lowercase(),
         })
     }
 }
 
+/// Bỏ số tin chưa đọc ở đầu tiêu đề, như `(1) ` hay `(20+) `. Số này đổi ngay khi cửa sổ được xem.
+fn strip_unread_count(title: &str) -> &str {
+    title
+        .trim_start()
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .filter(|(n, _)| {
+            let n = n.strip_suffix('+').unwrap_or(n);
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(title, |(_, rest)| rest.trim_start())
+}
+
+fn is_reply_app(exe: &str, app: &str, hint: &str) -> bool {
+    let process = exe.trim_end_matches(".exe");
+    let hint = hint.trim().trim_end_matches(".exe");
+    process.eq_ignore_ascii_case(hint) || process.eq_ignore_ascii_case(app)
+}
+
+/// Chỉ đúng khi tiêu đề cửa sổ có tên người nhận. App chỉ hiện tên app (vd Zalo) thì không gõ hộ,
+/// vì không biết đang mở cuộc trò chuyện nào.
 fn reply_destination_matches(
     exe: &str,
     title: &str,
     app: &str,
     hint: &str,
     recipient: &str,
-    require_recipient: bool,
 ) -> bool {
     let process = exe.trim_end_matches(".exe");
-    let hint = hint.trim().trim_end_matches(".exe");
     let browser = matches!(
         process,
         "chrome" | "msedge" | "firefox" | "brave" | "coccoc" | "opera"
     );
-    if !(process.eq_ignore_ascii_case(hint) || process.eq_ignore_ascii_case(app)) {
+    if !is_reply_app(exe, app, hint) {
         return false;
     }
     let who = recipient.trim().to_lowercase();
@@ -823,10 +845,54 @@ fn reply_destination_matches(
                     .eq_ignore_ascii_case(app)
             });
     }
-    // Một số app desktop chỉ hiển thị tên app. Chỉ cho phép điền khi đó, không tự gửi.
     named
-        || (!require_recipient
-            && (title.eq_ignore_ascii_case(app) || title.eq_ignore_ascii_case(process)))
+}
+
+/// Phím đang giữ sẽ biến chữ gõ hộ thành phím tắt (Ctrl), hoặc gửi sớm (Enter tự lặp).
+fn reply_keys_released() -> bool {
+    [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN]
+        .iter()
+        .all(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } >= 0)
+}
+
+fn wait_reply_keys_released() -> bool {
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    while !reply_keys_released() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// Chờ cửa sổ đích đứng yên ở phía trước. `check` trả `None` nếu là app khác, `Some(false)` nếu
+/// đúng app nhưng không xác nhận được người nhận: khi đó dừng sớm để kịp chép chữ.
+fn wait_reply_destination(
+    timeout: Duration,
+    check: impl Fn(&ReplyFocus) -> Option<bool>,
+) -> Option<ReplyFocus> {
+    let deadline = Instant::now() + timeout;
+    let mut last: Option<ReplyFocus> = None;
+    let mut unnamed = 0;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(75));
+        let focus = reply_focus();
+        if focus.is_none() || focus != last {
+            unnamed = 0;
+            last = focus;
+            continue;
+        }
+        match focus.as_ref().and_then(&check) {
+            Some(true) => return focus,
+            Some(false) => unnamed += 1,
+            None => unnamed = 0,
+        }
+        if unnamed >= 2 {
+            return None;
+        }
+    }
+    None
 }
 
 fn send_unicode_text(
@@ -866,6 +932,21 @@ fn send_unicode_text(
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    /// Đã gõ đủ chữ vào đúng cuộc trò chuyện.
+    Typed,
+    /// Không chắc đúng người nên không gõ. Chữ nằm trong clipboard, app đã mở.
+    Copied,
+    /// Như `Copied` nhưng không mở được app.
+    CopiedOnly,
+    /// Đang gõ thì cửa sổ đổi focus. Ô chat có thể đã nhận một phần chữ.
+    Interrupted,
+    /// Không gõ và cũng không chép được.
+    Failed,
+}
+
+/// Mở app rồi gõ câu trả lời nếu chắc chắn đúng người, nếu không thì chép vào clipboard.
 /// `true` chỉ xác nhận đã tạo worker. Kết quả thực tế trả qua `done`.
 pub fn send_quick_reply(
     app_id: &str,
@@ -873,59 +954,65 @@ pub fn send_quick_reply(
     title_hint: &str,
     text: String,
     auto_enter: bool,
-    done: impl FnOnce(bool) + Send + 'static,
+    done: impl FnOnce(ReplyOutcome) + Send + 'static,
 ) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    let locked = match open_notification_target(app_id, target_hint, title_hint) {
-        OpenOutcome::FocusedExisting(hwnd) => {
-            let Some(focus) = reply_focus().filter(|f| f.window == hwnd.0 as isize) else {
-                return false;
-            };
-            Some(focus)
-        }
-        OpenOutcome::WokeOrLaunched => None,
-        OpenOutcome::NotFound => return false,
+    let opened = open_notification_target(app_id, target_hint, title_hint);
+    let window = match opened {
+        OpenOutcome::FocusedExisting(hwnd) => Some(hwnd.0 as isize),
+        _ => None,
     };
+    let found = opened != OpenOutcome::NotFound;
     let app = app_id.to_owned();
     let hint = target_hint.to_owned();
     let recipient = title_hint.to_owned();
     std::thread::Builder::new()
         .name("dynamicrust-quick-reply".into())
         .spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(if locked.is_some() {
-                150
-            } else {
-                420
-            }));
-            let ok = reply_focus().is_some_and(|focus| {
-                if locked.as_ref().is_some_and(|initial| initial != &focus) {
-                    return false;
+            let copy = |outcome| {
+                if crate::clipboard::write_clipboard_text(&text) {
+                    outcome
+                } else {
+                    ReplyOutcome::Failed
                 }
-                let Some(exe) = window_exe_lowercase(HWND(focus.window as *mut _)) else {
-                    return false;
-                };
-                if !reply_destination_matches(
+            };
+            if !found {
+                return done(copy(ReplyOutcome::CopiedOnly));
+            }
+            // App vừa được gọi dậy từ khay cần thêm thời gian để hiện cửa sổ.
+            let timeout = Duration::from_millis(if window.is_some() { 800 } else { 1500 });
+            let destination = wait_reply_destination(timeout, |focus| {
+                let exe = window_exe_lowercase(HWND(focus.window as *mut _))?;
+                if window.is_some_and(|w| w != focus.window) || !is_reply_app(&exe, &app, &hint) {
+                    return None;
+                }
+                Some(reply_destination_matches(
                     &exe,
                     &focus.title,
                     &app,
                     &hint,
                     &recipient,
-                    auto_enter || locked.is_none(),
-                ) {
-                    return false;
-                }
-                send_unicode_text(
-                    &text,
-                    auto_enter,
-                    || reply_focus().as_ref() == Some(&focus),
-                    |batch| unsafe {
-                        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
-                    },
-                )
+                ))
+            })
+            .filter(|_| wait_reply_keys_released());
+            let still_there =
+                |focus: &ReplyFocus| reply_keys_released() && reply_focus().as_ref() == Some(focus);
+            let Some(focus) = destination.filter(still_there) else {
+                return done(copy(ReplyOutcome::Copied));
+            };
+            let typed = send_unicode_text(
+                &text,
+                auto_enter,
+                || still_there(&focus),
+                |batch| unsafe { SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize },
+            );
+            done(if typed {
+                ReplyOutcome::Typed
+            } else {
+                copy(ReplyOutcome::Interrupted)
             });
-            done(ok);
         })
         .is_ok()
 }
@@ -936,67 +1023,70 @@ mod reply_input_tests {
 
     #[test]
     fn rejects_wrong_chat_tab_and_unconfirmed_auto_enter() {
-        assert!(reply_destination_matches(
-            "zalo.exe", "zalo", "zalo", "zalo", "Minh Anh", false
-        ));
         assert!(!reply_destination_matches(
-            "zalo.exe", "zalo", "zalo", "zalo", "Minh Anh", true
+            "zalo.exe", "zalo", "zalo", "zalo", "Minh Anh"
         ));
         assert!(!reply_destination_matches(
             "chrome.exe",
             "mail - google chrome",
             "messenger",
             "chrome",
-            "Minh Anh",
-            false
+            "Minh Anh"
         ));
         assert!(!reply_destination_matches(
             "chrome.exe",
             "minh anh thư | messenger - chrome",
             "messenger",
             "chrome",
-            "Minh Anh",
-            true
+            "Minh Anh"
         ));
         assert!(reply_destination_matches(
             "chrome.exe",
             "minh anh | messenger - chrome",
             "messenger",
             "chrome",
-            "Minh Anh",
-            true
+            "Minh Anh"
         ));
     }
 
     #[test]
     fn reply_rejects_ambiguous_app_and_recipient() {
         assert!(!reply_destination_matches(
-            "zalo.exe", "zalo", "zalo", "zalo", "Zalo", true
+            "zalo.exe", "zalo", "zalo", "zalo", "Zalo"
         ));
         assert!(!reply_destination_matches(
             "chrome.exe",
             "minh | messenger help - chrome",
             "messenger",
             "chrome",
-            "Minh",
-            true
+            "Minh"
         ));
         assert!(!reply_destination_matches(
             "chrome.exe",
             "minh - chrome",
             "chrome",
             "chrome",
-            "Minh",
-            true
+            "Minh"
         ));
         assert!(reply_destination_matches(
             "chrome.exe",
             "minh | whatsapp web - chrome",
             "whatsapp",
             "chrome",
-            "Minh",
-            true
+            "Minh"
         ));
+    }
+
+    #[test]
+    fn unread_count_is_not_part_of_the_name() {
+        assert_eq!(
+            strip_unread_count("(1) Minh | Messenger"),
+            "Minh | Messenger"
+        );
+        assert_eq!(strip_unread_count("(20+) Minh"), "Minh");
+        assert_eq!(strip_unread_count("(Lớp A) Minh"), "(Lớp A) Minh");
+        assert_eq!(strip_unread_count("() Minh"), "() Minh");
+        assert_eq!(strip_unread_count("Minh (2)"), "Minh (2)");
     }
 
     #[test]
