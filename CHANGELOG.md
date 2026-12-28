@@ -2,6 +2,12 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.11.0 (2026-12-28)
+
+- Bản phát hành đầu tiên của Trung tâm Thông báo, thay cho v1.10.0. App bỏ viên thuốc cạnh trên, điều khiển nhạc, lời bài hát và Live Activity để tập trung vào thông báo, tìm tài liệu và ghi chú nhanh.
+- Gồm mọi thay đổi từ v1.8.1 tới v1.9.5 bên dưới. Các bản đó chỉ dùng nội bộ và không liên quan tới bản v1.9.0 từng phát hành trên GitHub.
+- Tin Messenger mở facebook.com/messages vì messenger.com đã ngừng phần chat trên web.
+
 ## v1.9.5 (2026-12-28)
 
 - Trong danh sách `+N`, mỗi khối có lại màu nền riêng của app, cùng kiểu với popup. Tên app chuyển sang màu chữ chính để luôn rõ trên nền màu.

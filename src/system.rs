@@ -553,7 +553,7 @@ fn extract_context_needle(app_id: &str, title_hint: &str) -> String {
 
 fn web_app_fallback_url(app_id: &str) -> Option<&'static str> {
     match app_id {
-        "messenger" => Some("https://www.messenger.com/"),
+        "messenger" => Some("https://www.facebook.com/messages/"),
         "facebook" => Some("https://www.facebook.com/"),
         "gmail" => Some("https://mail.google.com/"),
         "youtube" => Some("https://www.youtube.com/"),
