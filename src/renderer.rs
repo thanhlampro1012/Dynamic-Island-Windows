@@ -713,8 +713,12 @@ impl NativeRenderer {
         let base_alpha = if th.solid {
             1.0
         } else if has_glass {
-            let floor = if th.dark { 0.78 } else { 0.84 };
-            (opacity * 0.92).clamp(floor, 0.96)
+            if th.dark {
+                // 85–100% trong Cài đặt ứng với 76–96%: nền tối sẵn nên cho xuyên nhiều hơn.
+                (0.76 + (opacity - 0.85) * 1.6).clamp(0.76, 0.96)
+            } else {
+                (opacity * 0.92).clamp(0.84, 0.96)
+            }
         } else {
             (opacity + 0.04).clamp(0.88, 0.98)
         };
@@ -724,10 +728,16 @@ impl NativeRenderer {
             let q = (eff_alpha * 100.0).round() as u8;
             if self.capsule_alpha_q != q || self.capsule_bg.is_none() {
                 self.capsule_alpha_q = q;
+                // Nhìn xuyên được thì cửa sổ phía sau đã làm sáng nền: bớt ánh sáng đỉnh để chữ phụ vẫn rõ.
+                let (lift, gloss) = match (th.dark && !th.contrast, th.solid) {
+                    (true, true) => (0.085, 1.7),
+                    (true, false) => (0.02, 1.0),
+                    _ => (0.0, 1.0),
+                };
                 self.capsule_bg = self.make_linear_brush(&[
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: theme::mix(th.surface, th.text, if th.dark { 0.035 } else { 0.0 })
+                        color: theme::mix(th.surface, th.text, lift)
                             .with_alpha(eff_alpha)
                             .to_d2d(),
                     },
@@ -743,7 +753,7 @@ impl NativeRenderer {
                             if th.contrast {
                                 0.0
                             } else if th.dark {
-                                0.18
+                                0.45
                             } else {
                                 0.03
                             },
@@ -755,11 +765,11 @@ impl NativeRenderer {
                 self.capsule_sheen = self.make_linear_brush(&[
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: Rgba::u8(235, 242, 255, 0.036).to_d2d(),
+                        color: Rgba::u8(235, 242, 255, 0.036 * gloss).to_d2d(),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.36,
-                        color: Rgba::u8(235, 242, 255, 0.015).to_d2d(),
+                        color: Rgba::u8(235, 242, 255, 0.015 * gloss).to_d2d(),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
@@ -783,12 +793,22 @@ impl NativeRenderer {
                         .with_alpha((a * k).min(1.0))
                         .to_d2d(),
                 };
-                self.capsule_rim = self.make_linear_brush(&[
-                    stop(0.0, 0.24),
-                    stop(0.28, 0.13),
-                    stop(0.74, 0.125),
-                    stop(1.0, 0.16),
-                ]);
+                // Nền tối: viền sáng ở đỉnh và đáy, chìm ở giữa như mép kính cong.
+                self.capsule_rim = self.make_linear_brush(&if th.dark && !th.contrast {
+                    [
+                        stop(0.0, 0.40),
+                        stop(0.30, 0.12),
+                        stop(0.72, 0.09),
+                        stop(1.0, 0.24),
+                    ]
+                } else {
+                    [
+                        stop(0.0, 0.24),
+                        stop(0.28, 0.13),
+                        stop(0.74, 0.125),
+                        stop(1.0, 0.16),
+                    ]
+                });
             }
             unsafe {
                 if let Some(ref bg) = self.capsule_bg {
@@ -818,7 +838,8 @@ impl NativeRenderer {
                 self.radial_glow_key = key;
                 // Giảm cường độ màu sáng để chữ trắng trên nền kính vẫn dễ đọc.
                 let brightness = 0.213 * acc.r + 0.715 * acc.g + 0.072 * acc.b;
-                let strength = f * (1.0 - 0.65 * (brightness - 0.42).max(0.0));
+                let depth = if th.dark { 0.72 } else { 1.0 };
+                let strength = f * depth * (1.0 - 0.65 * (brightness - 0.42).max(0.0));
                 self.radial_glow = self.make_radial_brush(
                     D2D_POINT_2F {
                         x: glow_cx,

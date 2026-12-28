@@ -45,13 +45,13 @@ const DARK: Theme = Theme {
     dark: true,
     contrast: false,
     solid: false,
-    surface: Rgba::u8(17, 26, 41, 1.0),
-    field: Rgba::u8(11, 18, 30, 1.0),
-    raised: Rgba::u8(44, 57, 78, 1.0),
+    surface: Rgba::u8(9, 13, 22, 1.0),
+    field: Rgba::u8(4, 7, 13, 1.0),
+    raised: Rgba::u8(34, 43, 60, 1.0),
     text: Rgba::u8(244, 247, 251, 1.0),
     muted: Rgba::u8(181, 197, 217, 1.0),
     faint: Rgba::u8(150, 168, 191, 1.0),
-    border: Rgba::u8(92, 108, 130, 1.0),
+    border: Rgba::u8(82, 96, 118, 1.0),
     accent: Rgba::u8(129, 207, 255, 1.0),
     error: Rgba::u8(255, 165, 165, 1.0),
     warning: Rgba::u8(240, 212, 140, 1.0),
@@ -127,6 +127,11 @@ impl Theme {
     pub fn hover(&self) -> Rgba {
         self.text
             .with_alpha(if self.contrast { 0.20 } else { 0.075 })
+    }
+
+    /// Khối kính nổi nhẹ gom các tin của cùng một app.
+    pub fn card(&self) -> Rgba {
+        self.text.with_alpha(if self.contrast { 0.0 } else { 0.05 })
     }
 
     pub fn divider(&self) -> Rgba {

@@ -179,6 +179,8 @@ struct NotifyMetrics {
     popup_title: f32,
     popup_line: f32,
     reply: f32,
+    /// Dòng tên app đứng đầu mỗi khối trong nút gom `+N`.
+    group: f32,
     unit: f32,
 }
 
@@ -193,6 +195,7 @@ impl NotifyMetrics {
             popup_title: 19.0 * unit,
             popup_line: 17.5 * unit,
             reply: 18.0 * s + 12.0 * unit,
+            group: 24.0 * unit,
             unit,
         }
     }
@@ -203,6 +206,24 @@ impl NotifyMetrics {
         } else {
             self.popup + lines.clamp(1, 3).saturating_sub(1) as f32 * self.popup_line
         }
+    }
+}
+
+/// Khoảng hở giữa hai khối app trong nút gom `+N`.
+const GROUP_GAP: f32 = 6.0;
+
+/// Nút gom có thêm dòng tên từng app nên được cao hơn danh sách của một app.
+fn popover_max_h(is_overflow: bool, s: f32) -> f32 {
+    let h = if is_overflow { 350.0 } else { 278.0 };
+    (h * s).min(CANVAS_H - 58.0)
+}
+
+/// Lề trên và dưới danh sách. Khối app cần hở đáy bằng hai bên.
+fn popover_pad(is_overflow: bool) -> f32 {
+    if is_overflow {
+        8.0
+    } else {
+        5.0
     }
 }
 
@@ -946,8 +967,15 @@ impl UiState {
                 let pop_w = (452.0 * s).min(CANVAS_W - 6.0);
                 let max_lines = if rows <= 2 { 3 } else { 2 };
                 let est_cpl = ((pop_w - 30.0 * s) / (6.8 * fs)).floor().max(16.0) as usize;
-                let mut content_h = metrics.header + 5.0 * s;
+                let is_overflow = self.notify.open_app.as_deref()
+                    == Some(dynamic_rust::notify_store::OVERFLOW_APP_ID);
+                let mut content_h = metrics.header + popover_pad(is_overflow) * s;
+                let mut group = "";
                 for it in &open_items {
+                    if is_overflow && it.app_id != group {
+                        group = &it.app_id;
+                        content_h += metrics.group + GROUP_GAP * s;
+                    }
                     let body = if it.body.is_empty() {
                         it.title.as_str()
                     } else {
@@ -973,7 +1001,7 @@ impl UiState {
                 let cap_h = if self.reply_item_id.is_some() {
                     (312.0 * s).min(CANVAS_H - 54.0)
                 } else {
-                    (278.0 * s).min(CANVAS_H - 58.0)
+                    popover_max_h(is_overflow, s)
                 };
                 let key = self.notify_layout_key(open_items[0].id, rows);
                 let pop_h = self
@@ -3154,11 +3182,13 @@ impl UiState {
                 let max_pop_h = if self.reply_item_id.is_some() {
                     (312.0 * s).clamp(136.0, CANVAS_H - 54.0)
                 } else {
-                    (278.0 * s).clamp(114.0, CANVAS_H - 58.0)
+                    popover_max_h(is_overflow, s)
                 };
 
+                let starts_group =
+                    |i: usize| is_overflow && (i == 0 || items[i - 1].app_id != items[i].app_id);
                 let mut measured: Vec<(usize, Vec<String>, f32)> = Vec::with_capacity(items.len());
-                let mut used_h = header_h + 5.0 * s;
+                let mut used_h = header_h + popover_pad(is_overflow) * s;
                 for (idx, it) in items.iter().enumerate() {
                     let lines = if it.body.is_empty() {
                         Vec::new()
@@ -3188,7 +3218,12 @@ impl UiState {
                         } else {
                             0.0
                         };
-                    let extra = rh + if idx + 1 < items.len() { row_gap } else { 0.0 };
+                    let head = if starts_group(idx) {
+                        metrics.group + if idx > 0 { GROUP_GAP * s } else { 0.0 }
+                    } else {
+                        0.0
+                    };
+                    let extra = head + rh + if idx + 1 < items.len() { row_gap } else { 0.0 };
                     if idx > 0 && used_h + extra > max_pop_h {
                         break;
                     }
@@ -3221,7 +3256,7 @@ impl UiState {
                     12.0 * s,
                     self.config.glass_opacity,
                     pf,
-                    Some(acc_col),
+                    (!is_overflow).then_some(acc_col),
                 );
                 r.push_rect_clip(pop.x + 2.0, pop.y + 2.0, pop.w - 4.0, pop.h - 4.0);
 
@@ -3323,13 +3358,40 @@ impl UiState {
 
                 // Danh sách nội dung thông báo full-width, tự xuống dòng đọc trọn vẹn + phân cấp màu trạng thái + Project Pill
                 let mut ry = pop.y + header_h + 2.0 * s;
+                // Chiều cao khối của mỗi app, tính trước để vẽ nền dưới chữ.
+                let row_heights: Vec<f32> = measured.iter().map(|(_, _, rh)| *rh).collect();
                 for (pos, (idx, lines, rh)) in measured.into_iter().enumerate() {
                     let it = &items[idx];
+                    if starts_group(idx) {
+                        if pos > 0 {
+                            ry += GROUP_GAP * s;
+                        }
+                        let mut card_h = metrics.group + rh;
+                        for (n, h) in row_heights.iter().enumerate().skip(pos + 1) {
+                            if starts_group(n) {
+                                break;
+                            }
+                            card_h += row_gap + h;
+                        }
+                        let card = RectF {
+                            x: pop.x + card_pad_x,
+                            y: ry,
+                            w: pop.w - card_pad_x * 2.0,
+                            h: card_h,
+                        };
+                        self.draw_notify_group_head(r, card, it, metrics.group, s, ty, pf);
+                        ry += metrics.group;
+                    }
                     let row = RectF {
                         x: pop.x + card_pad_x,
                         y: ry,
                         w: pop.w - card_pad_x * 2.0,
                         h: rh,
+                    };
+                    let row_acc = if is_overflow {
+                        Rgba::from_hex(&it.accent_hex, 1.0)
+                    } else {
+                        acc_col
                     };
                     let row_hov = row.contains(self.mouse_x, self.mouse_y);
                     let is_replying_row = self.reply_item_id == Some(it.id);
@@ -3361,24 +3423,15 @@ impl UiState {
                             2.4 * s,
                             (row.h - 12.0 * s).max(8.0),
                             1.2 * s,
-                            acc_col.with_alpha(0.88 * pf),
+                            row_acc.with_alpha(0.88 * pf),
                         );
                     }
 
                     let mut cur_y = row.y + row_pad_v;
-                    let row_title = if is_overflow {
-                        if it.title.is_empty() {
-                            it.app_name.clone()
-                        } else {
-                            format!("{} · {}", it.title, it.app_name)
-                        }
+                    let row_title = if is_overflow && it.title.is_empty() {
+                        it.app_name.clone()
                     } else {
                         it.title.clone()
-                    };
-                    let row_acc = if is_overflow {
-                        Rgba::from_hex(&it.accent_hex, 1.0)
-                    } else {
-                        acc_col
                     };
                     if !row_title.is_empty() {
                         let is_attention = row_title.contains("Cần ")
@@ -3403,7 +3456,7 @@ impl UiState {
                             );
                         }
 
-                        // Nếu tiêu đề có dạng "Trạng thái · TênProject" (hoặc nhóm +N: "Tiêu đề · TênApp") -> tách thành pill màu mảnh siêu gọn!
+                        // Nếu tiêu đề có dạng "Trạng thái · TênProject" -> tách thành pill màu mảnh siêu gọn!
                         if let Some((head, proj)) = row_title.rsplit_once(" · ") {
                             let head_trim = head.trim();
                             let proj_trim = proj.trim();
@@ -3627,14 +3680,16 @@ impl UiState {
 
                     ry += rh;
                     if pos + 1 < count_drawn {
-                        r.draw_line(
-                            pop.x + 12.0 * s,
-                            ry + row_gap * 0.5,
-                            pop.x + pop.w - 12.0 * s,
-                            ry + row_gap * 0.5,
-                            1.0,
-                            th.divider().fade(pf),
-                        );
+                        if !starts_group(idx + 1) {
+                            r.draw_line(
+                                pop.x + 12.0 * s,
+                                ry + row_gap * 0.5,
+                                pop.x + pop.w - 12.0 * s,
+                                ry + row_gap * 0.5,
+                                1.0,
+                                th.divider().fade(pf),
+                            );
+                        }
                         ry += row_gap;
                     }
                 }
@@ -3988,6 +4043,109 @@ impl UiState {
                 r.pop_rect_clip();
             }
         }
+    }
+
+    /// Nền khối và dòng đầu của một app trong nút gom `+N`: icon, tên, số tin, "Đọc hết" riêng.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_notify_group_head(
+        &mut self,
+        r: &mut NativeRenderer,
+        card: RectF,
+        it: &dynamic_rust::notify_store::NotifyItem,
+        head_h: f32,
+        s: f32,
+        ty: Type,
+        fade: f32,
+    ) {
+        let th = self.theme;
+        let tr = i18n::tr(Lang::from_code(&self.config.language));
+        let radius = 10.0 * s;
+        r.fill_rounded_rect(card.x, card.y, card.w, card.h, radius, th.card().fade(fade));
+        r.draw_rounded_rect(
+            card.x + 0.5,
+            card.y + 0.5,
+            card.w - 1.0,
+            card.h - 1.0,
+            radius,
+            1.0,
+            th.divider().fade(fade),
+        );
+        let mid = card.y + head_h * 0.5 + 1.0 * s;
+        let logo_r = (head_h * 0.34).min(9.0 * s);
+        let logo_x = card.x + 9.0 * s + logo_r;
+        r.draw_app_logo(
+            &it.app_id,
+            &it.target_hint,
+            &it.badge,
+            &it.accent_hex,
+            logo_x,
+            mid,
+            logo_r,
+            0.80,
+            ty.family,
+            fade,
+        );
+        let count = self
+            .notify
+            .items
+            .iter()
+            .filter(|other| other.app_id == it.app_id)
+            .count();
+        let name = if count > 1 {
+            format!("{} · {count}", it.app_name)
+        } else {
+            it.app_name.clone()
+        };
+        let clear_w = ty.width(r, tr.notify_mark_all_read, theme::META, theme::STRONG) + 12.0 * s;
+        let clear = RectF {
+            x: card.x + card.w - clear_w - 5.0 * s,
+            y: mid - head_h * 0.36,
+            w: clear_w,
+            h: head_h * 0.72,
+        };
+        let name_x = logo_x + logo_r + 7.0 * s;
+        r.draw_text(
+            &name,
+            name_x,
+            mid - head_h * 0.5,
+            (clear.x - name_x - 6.0 * s).max(40.0),
+            head_h,
+            ty.family,
+            theme::SMALL * ty.fs,
+            theme::STRONG,
+            th.tinted_text(Rgba::from_hex(&it.accent_hex, 1.0))
+                .fade(fade),
+            TextAlign::Left,
+            ty.crisp,
+        );
+        let hovered = clear.contains(self.mouse_x, self.mouse_y);
+        if hovered {
+            r.fill_rounded_rect(
+                clear.x,
+                clear.y,
+                clear.w,
+                clear.h,
+                5.0 * s,
+                th.hover().fade(2.0 * fade),
+            );
+        }
+        r.draw_text(
+            tr.notify_mark_all_read,
+            clear.x,
+            clear.y,
+            clear.w,
+            clear.h,
+            ty.family,
+            theme::META * ty.fs,
+            theme::STRONG,
+            if hovered { th.text } else { th.muted }.fade(fade),
+            TextAlign::Center,
+            ty.crisp,
+        );
+        self.widgets.push(HitItem {
+            rect: clear,
+            action: WidgetAction::NotifyClearApp(it.app_id.clone()),
+        });
     }
 
     fn draw_inline_reply_bar(

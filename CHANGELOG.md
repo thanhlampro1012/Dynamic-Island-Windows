@@ -2,6 +2,11 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.4 (2026-12-28)
+
+- Nút gom `+N` tách tin theo từng app: mỗi app một khối có icon, tên, số tin và nút *Đọc hết* riêng. App nhắn tin đứng trước. Trước đây tin của mọi app nằm chung một danh sách theo giờ.
+- Giao diện tối có nền gần đen, viền sáng ở đỉnh và đáy, màu app phủ nhẹ hơn. Khi Windows bật hiệu ứng trong suốt, độ đục mặc định vẫn đủ để đọc chữ phụ.
+
 ## v1.9.3 (2026-12-28)
 
 - Reply chỉ tự gõ khi tiêu đề cửa sổ có đúng tên người nhận. Nếu không chắc, app mở ứng dụng, chép sẵn câu trả lời và báo "Đã chép · chọn đúng người rồi Ctrl+V". Trước đây `Enter` có thể điền vào cuộc trò chuyện Zalo đang mở, dù là của người khác.

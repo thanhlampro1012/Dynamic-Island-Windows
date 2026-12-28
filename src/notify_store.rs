@@ -20,6 +20,22 @@ const POPOVER_GRACE_MS: u64 = 280;
 /// Số tin giữ lại để xem sau khi đã đọc. Chỉ nằm trong RAM.
 pub const MAX_HISTORY: usize = 50;
 
+/// App nhắn tin: trong nút gom `+N` luôn đứng trước thông báo của app khác.
+fn is_chat_app(app_id: &str) -> bool {
+    matches!(
+        app_id,
+        "zalo"
+            | "messenger"
+            | "facebook"
+            | "whatsapp"
+            | "telegram"
+            | "discord"
+            | "slack"
+            | "teams"
+            | "viber"
+    )
+}
+
 fn ease_out_quint(t: f32) -> f32 {
     let u = (1.0 - t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     1.0 - u * u * u * u * u
@@ -697,10 +713,12 @@ impl NotifyStore {
         if summaries.len() <= cap {
             return Vec::new();
         }
-        summaries[cap - 1..]
+        let mut hidden: Vec<String> = summaries[cap - 1..]
             .iter()
             .map(|g| g.app_id.to_string())
-            .collect()
+            .collect();
+        hidden.sort_by_key(|id| !is_chat_app(id));
+        hidden
     }
 
     fn has_items_for_slot(&self, slot_id: &str) -> bool {
@@ -719,16 +737,16 @@ impl NotifyStore {
     }
 
     /// Lấy các tin chưa đọc của app (hoặc nhóm gom `+N`) bắt đầu từ vị trí cuộn `offset`.
+    /// Nút gom trả về từng app một, tin cùng app luôn đứng liền nhau.
     pub fn open_app_items_from(&self, offset: usize, limit: usize) -> Vec<&NotifyItem> {
         let Some(ref open) = self.open_app else {
             return Vec::new();
         };
         if open == OVERFLOW_APP_ID {
             let hidden = self.overflow_app_ids(self.effective_dock_slots());
-            return self
-                .items
+            return hidden
                 .iter()
-                .filter(|it| hidden.iter().any(|h| h == &it.app_id))
+                .flat_map(|h| self.items.iter().filter(move |it| it.app_id == *h))
                 .skip(offset)
                 .take(limit)
                 .collect();
@@ -1035,6 +1053,35 @@ mod tests {
                 "must not omit any app for n={n_apps}"
             );
         }
+    }
+
+    #[test]
+    fn overflow_keeps_each_app_together_with_chats_first() {
+        let mut st = NotifyStore::new();
+        let t0 = Instant::now();
+        for (app, title) in [
+            ("messenger", "Quỳnh"),
+            ("gmail", "Thư 1"),
+            ("zalo", "Minh Anh"),
+            ("gmail", "Thư 2"),
+            ("messenger", "Huy"),
+            ("codex", "Xong"),
+            ("claude", "Xong"),
+        ] {
+            st.push(mk(app, title, None), t0, 4500);
+        }
+        st.toggle_open_app(OVERFLOW_APP_ID);
+        let seen = |st: &NotifyStore| -> Vec<String> {
+            st.open_app_items()
+                .iter()
+                .map(|it| it.title.clone())
+                .collect()
+        };
+        assert_eq!(seen(&st), ["Huy", "Quỳnh", "Minh Anh", "Thư 2", "Thư 1"]);
+        // Đọc hết một app không đụng tới app khác.
+        st.clear_app("messenger");
+        assert_eq!(seen(&st), ["Minh Anh", "Thư 2", "Thư 1"]);
+        assert_eq!(st.open_app.as_deref(), Some(OVERFLOW_APP_ID));
     }
 
     #[test]
