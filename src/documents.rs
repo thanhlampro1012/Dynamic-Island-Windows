@@ -38,84 +38,6 @@ pub enum Output {
     Preview(String),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn highlights_original_unicode_offsets() {
-        let s = "Bài: CƠ SỞ DỮ LIỆU.";
-        let (a, b) = highlight(s, "co so du lieu").unwrap();
-        assert_eq!(&s[a..b], "CƠ SỞ DỮ LIỆU");
-        assert_eq!(highlight("đường", "duong"), Some((0, "đường".len())));
-        assert!(accent_pattern("ext:pdf").is_none());
-    }
-
-    #[test]
-    fn accent_hint_is_limited_to_the_same_phrase_and_filter() {
-        let previous = ("Cơ sở dữ liệu".to_string(), "ext:pdf".to_string());
-        assert_eq!(
-            accent_hint(&previous, "CO SO DU LIEU", "ext:pdf"),
-            Some("Cơ sở dữ liệu")
-        );
-        assert_eq!(accent_hint(&previous, "co so du lieu", "ext:docx"), None);
-        assert_eq!(accent_hint(&previous, "co so", "ext:pdf"), None);
-        assert_eq!(accent_hint(&previous, "cơ sở dữ liệu", "ext:pdf"), None);
-        assert_eq!(accent_hint(&("bản".into(), "".into()), "ban", ""), None);
-    }
-
-    #[test]
-    fn known_install_cli_paths_checks_standard_windows_dirs() {
-        let paths = known_install_cli_paths(
-            Some(PathBuf::from(r"C:\Users\demo\AppData\Local")),
-            Some(PathBuf::from(r"C:\Program Files")),
-            Some(PathBuf::from(r"C:\Program Files (x86)")),
-        );
-        assert_eq!(
-            paths,
-            vec![
-                PathBuf::from(r"C:\Users\demo\AppData\Local\Programs\Kensaku\kensaku-cli.exe"),
-                PathBuf::from(r"C:\Program Files\Kensaku\kensaku-cli.exe"),
-                PathBuf::from(r"C:\Program Files (x86)\Kensaku\kensaku-cli.exe"),
-            ]
-        );
-    }
-
-    #[test]
-    #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
-    fn indexed_pdf_via_stdio() {
-        let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
-        let mut c = Client::open(Duration::from_secs(8)).unwrap();
-        for query in ["cơ sở dữ liệu", "co so du lieu"] {
-            let started = std::time::Instant::now();
-            let first = std::cell::Cell::new(None);
-            let hits = c
-                .search(
-                    query,
-                    "",
-                    || true,
-                    |rows| {
-                        if first.get().is_none() && !rows.is_empty() {
-                            first.set(Some(started.elapsed()));
-                        }
-                    },
-                )
-                .unwrap();
-            eprintln!(
-                "Warm MCP first match for {query:?}: {:?}",
-                first.get().unwrap()
-            );
-            let hit = hits.iter().find(|h| h.path == path).expect("indexed PDF");
-            let snippet = hit.snippet.as_deref().unwrap();
-            assert!(snippet.contains("cơ sở dữ liệu"), "{snippet:?}");
-            assert!(c
-                .excerpt(&hit.path, "cơ sở dữ liệu", 128)
-                .unwrap()
-                .contains("cơ sở dữ liệu"));
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Panel {
     pub query: String,
@@ -546,5 +468,83 @@ impl Client {
             return Err(text.chars().take(240).collect());
         }
         serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_original_unicode_offsets() {
+        let s = "Bài: CƠ SỞ DỮ LIỆU.";
+        let (a, b) = highlight(s, "co so du lieu").unwrap();
+        assert_eq!(&s[a..b], "CƠ SỞ DỮ LIỆU");
+        assert_eq!(highlight("đường", "duong"), Some((0, "đường".len())));
+        assert!(accent_pattern("ext:pdf").is_none());
+    }
+
+    #[test]
+    fn accent_hint_is_limited_to_the_same_phrase_and_filter() {
+        let previous = ("Cơ sở dữ liệu".to_string(), "ext:pdf".to_string());
+        assert_eq!(
+            accent_hint(&previous, "CO SO DU LIEU", "ext:pdf"),
+            Some("Cơ sở dữ liệu")
+        );
+        assert_eq!(accent_hint(&previous, "co so du lieu", "ext:docx"), None);
+        assert_eq!(accent_hint(&previous, "co so", "ext:pdf"), None);
+        assert_eq!(accent_hint(&previous, "cơ sở dữ liệu", "ext:pdf"), None);
+        assert_eq!(accent_hint(&("bản".into(), "".into()), "ban", ""), None);
+    }
+
+    #[test]
+    fn known_install_cli_paths_checks_standard_windows_dirs() {
+        let paths = known_install_cli_paths(
+            Some(PathBuf::from(r"C:\Users\demo\AppData\Local")),
+            Some(PathBuf::from(r"C:\Program Files")),
+            Some(PathBuf::from(r"C:\Program Files (x86)")),
+        );
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from(r"C:\Users\demo\AppData\Local\Programs\Kensaku\kensaku-cli.exe"),
+                PathBuf::from(r"C:\Program Files\Kensaku\kensaku-cli.exe"),
+                PathBuf::from(r"C:\Program Files (x86)\Kensaku\kensaku-cli.exe"),
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "set KENSAKU_CLI, KENSAKU_DATA_DIR and DOCUMENT_SEARCH_TEST_PDF to an isolated indexed PDF containing 'cơ sở dữ liệu'"]
+    fn indexed_pdf_via_stdio() {
+        let path = PathBuf::from(env::var_os("DOCUMENT_SEARCH_TEST_PDF").unwrap());
+        let mut c = Client::open(Duration::from_secs(8)).unwrap();
+        for query in ["cơ sở dữ liệu", "co so du lieu"] {
+            let started = std::time::Instant::now();
+            let first = std::cell::Cell::new(None);
+            let hits = c
+                .search(
+                    query,
+                    "",
+                    || true,
+                    |rows| {
+                        if first.get().is_none() && !rows.is_empty() {
+                            first.set(Some(started.elapsed()));
+                        }
+                    },
+                )
+                .unwrap();
+            eprintln!(
+                "Warm MCP first match for {query:?}: {:?}",
+                first.get().unwrap()
+            );
+            let hit = hits.iter().find(|h| h.path == path).expect("indexed PDF");
+            let snippet = hit.snippet.as_deref().unwrap();
+            assert!(snippet.contains("cơ sở dữ liệu"), "{snippet:?}");
+            assert!(c
+                .excerpt(&hit.path, "cơ sở dữ liệu", 128)
+                .unwrap()
+                .contains("cơ sở dữ liệu"));
+        }
     }
 }
