@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, GUID, HSTRING, PCWSTR};
 use windows::Foundation::Numerics::{Vector2, Vector3};
-use windows::Foundation::{IPropertyValue, PropertyValue};
+use windows::Foundation::{IPropertyValue, PropertyValue, TimeSpan};
 use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
 };
@@ -239,6 +240,8 @@ pub struct CompositionBackdrop {
     content_visual: SpriteVisual,
     last_rect: (f32, f32, f32, f32, f32, f32),
     last_root_xform: (f32, f32, f32),
+    /// Lần trượt đang chạy, nhận diện bằng mốc bắt đầu.
+    slide: Option<Instant>,
 }
 
 impl Drop for CompositionBackdrop {
@@ -336,6 +339,7 @@ impl CompositionBackdrop {
                 content_visual,
                 last_rect: (-1.0, -1.0, -1.0, -1.0, -1.0, -1.0),
                 last_root_xform: (0.0, 0.0, 1.0),
+                slide: None,
             })
         }
     }
@@ -364,7 +368,10 @@ impl CompositionBackdrop {
         let py = dy_dip * dpi_scale;
         let op = opacity.clamp(0.0, 1.0);
         let (lx, ly, lo) = self.last_root_xform;
-        if (px - lx).abs() < 0.15 && (py - ly).abs() < 0.15 && (op - lo).abs() < 0.004 {
+        if self.slide.take().is_some() {
+            let _ = self._root.StopAnimation(&HSTRING::from("Offset"));
+            let _ = self._root.StopAnimation(&HSTRING::from("Opacity"));
+        } else if (px - lx).abs() < 0.15 && (py - ly).abs() < 0.15 && (op - lo).abs() < 0.004 {
             return;
         }
         self.last_root_xform = (px, py, op);
@@ -374,6 +381,69 @@ impl CompositionBackdrop {
             Z: 0.0,
         });
         let _ = self._root.SetOpacity(op);
+    }
+
+    /// Trượt cả khối kính và chữ bằng hoạt ảnh của bộ dựng hình Windows: chạy đúng nhịp màn hình
+    /// kể cả khi luồng của app đang bận. Gọi lại với cùng `key` thì bỏ qua.
+    /// `from`/`to` là `(dx, dy, độ mờ)` tính theo pixel vật lý.
+    pub fn slide_root(
+        &mut self,
+        key: Instant,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        left: Duration,
+        ease_out: bool,
+    ) {
+        if self.slide == Some(key) {
+            return;
+        }
+        // Đang trượt dở thì đi tiếp từ vị trí hiện tại, không nhảy về đầu.
+        let from = self.slide.is_none().then_some(from);
+        if self.start_slide(from, to, left, ease_out).is_ok() {
+            self.slide = Some(key);
+        } else {
+            self.set_root_transform(to.0, to.1, 1.0, to.2);
+            self.slide = Some(key);
+        }
+        self.last_root_xform = to;
+    }
+
+    fn start_slide(
+        &self,
+        from: Option<(f32, f32, f32)>,
+        to: (f32, f32, f32),
+        left: Duration,
+        ease_out: bool,
+    ) -> windows::core::Result<()> {
+        let at = |v: (f32, f32, f32)| Vector3 {
+            X: v.0,
+            Y: v.1,
+            Z: 0.0,
+        };
+        let point = |x, y| Vector2 { X: x, Y: y };
+        let (p1, p2) = if ease_out {
+            (point(0.22, 1.0), point(0.36, 1.0))
+        } else {
+            (point(0.32, 0.0), point(0.67, 0.0))
+        };
+        let ease = self.compositor.CreateCubicBezierEasingFunction(p1, p2)?;
+        let time = TimeSpan {
+            Duration: left.as_nanos() as i64 / 100,
+        };
+        let offset = self.compositor.CreateVector3KeyFrameAnimation()?;
+        let opacity = self.compositor.CreateScalarKeyFrameAnimation()?;
+        if let Some(v) = from {
+            offset.InsertKeyFrame(0.0, at(v))?;
+            opacity.InsertKeyFrame(0.0, v.2)?;
+        }
+        offset.InsertKeyFrameWithEasingFunction(1.0, at(to), &ease)?;
+        opacity.InsertKeyFrameWithEasingFunction(1.0, to.2, &ease)?;
+        offset.SetDuration(time)?;
+        opacity.SetDuration(time)?;
+        self._root
+            .StartAnimation(&HSTRING::from("Offset"), &offset)?;
+        self._root
+            .StartAnimation(&HSTRING::from("Opacity"), &opacity)
     }
 
     /// Đồng bộ chính xác khung cắt Kính lỏng theo tọa độ capsule đang hoạt ảnh (đồng bộ VSync DWM).

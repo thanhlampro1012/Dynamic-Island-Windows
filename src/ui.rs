@@ -1,6 +1,8 @@
 use crate::config::AppConfig;
 use crate::i18n::{self, Lang};
-use crate::notify_store::{NotifyInput, NotifyStore, MAX_TASKBAR_DOCK_SLOTS};
+use crate::notify_store::{
+    NotifyInput, NotifyStore, MAX_TASKBAR_DOCK_SLOTS, POPUP_ENTER_MS, POPUP_EXIT_MS,
+};
 use crate::renderer::{NativeRenderer, Rgba, TextAlign};
 use crate::theme::{self, Theme};
 use std::path::PathBuf;
@@ -1351,10 +1353,6 @@ impl UiState {
                 }
             }
         }
-    }
-
-    pub fn is_animating(&self) -> bool {
-        self.frame_interval_us(60).is_some()
     }
 
     /// Thời gian ngủ chính xác (microseconds) tới sự kiện kế tiếp (hết popup, hết hover delay, đóng popover hoặc nháy caret).
@@ -3630,7 +3628,9 @@ impl UiState {
         if let Some(pr_raw_est) = self.notify_popup_rect {
             if let Some(active) = self.notify.popup.clone() {
                 let (vis_alpha, dx, dy) = active.visual_state(now, self.config.reduce_motion);
-                if vis_alpha <= 0.005 {
+                // Lúc trượt vào, bộ dựng hình của Windows lo độ mờ nên vẫn phải vẽ nội dung ngay từ đầu.
+                let leaving = active.is_leaving(now);
+                if vis_alpha <= 0.005 && (leaving || !use_comp_popup_slide) {
                     r.hide_backdrop();
                     r.set_root_transform(0.0, 0.0, 0.0);
                     return;
@@ -3664,7 +3664,21 @@ impl UiState {
 
                 let (pr, alpha) = if use_comp_popup_slide {
                     // Trượt nguyên khối (kính + chữ dính chặt trên GPU DWM) -> 0% rung/lệch viền!
-                    r.set_root_transform(dx * s, dy * s, vis_alpha);
+                    let (began, total) = if leaving {
+                        (active.expires_at, POPUP_EXIT_MS)
+                    } else {
+                        (active.enter_at, POPUP_ENTER_MS)
+                    };
+                    let left = Duration::from_millis(total)
+                        .saturating_sub(now.saturating_duration_since(began));
+                    let from = (dx * s, dy * s, vis_alpha);
+                    if left.is_zero() || self.config.reduce_motion {
+                        r.set_root_transform(from.0, from.1, from.2);
+                    } else if leaving {
+                        r.slide_root(began, from, (16.0 * s, 3.0 * s, 0.0), left, false);
+                    } else {
+                        r.slide_root(began, from, (0.0, 0.0, 1.0), left, true);
+                    }
                     (pr_raw, 1.0)
                 } else {
                     (
@@ -3696,6 +3710,7 @@ impl UiState {
                     Some(col),
                 );
                 r.push_rect_clip(pr.x + 2.0, pr.y + 2.0, pr.w - 4.0, pr.h - 4.0);
+                let alpha = alpha * active.content_alpha(now, self.config.reduce_motion);
 
                 let logo_r = 14.5 * s;
                 let logo_cx = pr.x + 21.5 * s;
@@ -4300,7 +4315,7 @@ mod tests {
     fn idle_hidden_by_default_and_wakes_only_for_docs_notes_or_toast() {
         let mut ui = UiState::new(AppConfig::default());
         assert!(ui.is_idle_hidden());
-        assert!(!ui.is_animating());
+        assert!(!ui.frame_interval_us(60).is_some());
         assert!(ui.next_deadline_us().is_none());
 
         ui.show_toast_hud(ToastKind::PathCopied);
@@ -4808,6 +4823,7 @@ mod tests {
         // Di chuyển shown_at về quá khứ >300ms để qua pha trượt vào
         if let Some(p) = ui.notify.popup.as_mut() {
             p.shown_at = Instant::now() - Duration::from_secs(1);
+            p.enter_at = p.shown_at;
         }
         let _ = ui.on_mouse_move(p0.x + 20.0, p0.y + 15.0);
         assert!(

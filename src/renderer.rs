@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
     D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
@@ -47,9 +48,24 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
-    DXGI_CREATE_FACTORY_FLAGS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    IDXGISwapChain2, DXGI_CREATE_FACTORY_FLAGS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
+use windows::Win32::System::Threading::WaitForSingleObject;
+
+const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+/// Tín hiệu "màn hình đã nhận khung" của swap chain.
+struct FrameLatency(HANDLE);
+
+impl Drop for FrameLatency {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {
@@ -177,6 +193,11 @@ pub struct NativeRenderer {
     width_cache: HashMap<u64, f32>,
     pub theme: Theme,
     pub device_lost: bool,
+    /// Vẽ thử để nạp sẵn chữ và icon, chưa đưa lên màn hình.
+    pub prerendering: bool,
+    latency: FrameLatency,
+    ready: bool,
+    last_present: Instant,
     pub phys_w: u32,
     pub phys_h: u32,
     pub dpi: f32,
@@ -271,12 +292,19 @@ impl NativeRenderer {
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                Flags: 0,
+                Flags: SWAP_CHAIN_FLAGS.0 as u32,
             };
 
             let swap_chain = dxgi_factory
                 .CreateSwapChainForComposition(&d3d_device, &sc_desc, None)
                 .map_err(|e| format!("CreateSwapChainForComposition failed: {e}"))?;
+
+            // Mỗi lần chỉ xếp hàng một khung và chờ màn hình nhận xong mới vẽ khung sau.
+            let sc2: IDXGISwapChain2 = swap_chain
+                .cast()
+                .map_err(|e| format!("Cast IDXGISwapChain2 failed: {e}"))?;
+            let _ = sc2.SetMaximumFrameLatency(1);
+            let latency = FrameLatency(sc2.GetFrameLatencyWaitableObject());
 
             // Ưu tiên Windows.UI.Composition (Kính lỏng Gaussian Blur + Saturation thật);
             // tự dự phòng sang DirectComposition thuần nếu OS không hỗ trợ.
@@ -351,6 +379,10 @@ impl NativeRenderer {
                 format_cache: HashMap::with_capacity(16),
                 width_cache: HashMap::with_capacity(64),
                 device_lost: false,
+                prerendering: false,
+                latency,
+                ready: true,
+                last_present: Instant::now(),
                 phys_w,
                 phys_h,
                 dpi,
@@ -400,7 +432,7 @@ impl NativeRenderer {
             self.dc.SetTarget(None);
             if self
                 .swap_chain
-                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())
+                .ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, SWAP_CHAIN_FLAGS)
                 .is_ok()
             {
                 let _ = self.bind_swapchain_target();
@@ -421,9 +453,31 @@ impl NativeRenderer {
     }
 
     pub fn set_root_transform(&mut self, dx_dip: f32, dy_dip: f32, opacity: f32) {
+        if self.prerendering {
+            return;
+        }
         let scale = (self.dpi / 96.0).max(1.0);
         if let Some(ref mut b) = self.backdrop {
             b.set_root_transform(dx_dip, dy_dip, scale, opacity);
+        }
+    }
+
+    /// Xem `CompositionBackdrop::slide_root`. `from`/`to` tính theo DIP.
+    pub fn slide_root(
+        &mut self,
+        key: Instant,
+        from: (f32, f32, f32),
+        to: (f32, f32, f32),
+        left: Duration,
+        ease_out: bool,
+    ) {
+        if self.prerendering {
+            return;
+        }
+        let k = (self.dpi / 96.0).max(1.0);
+        let px = |v: (f32, f32, f32)| (v.0 * k, v.1 * k, v.2);
+        if let Some(ref mut b) = self.backdrop {
+            b.slide_root(key, px(from), px(to), left, ease_out);
         }
     }
 
@@ -470,6 +524,23 @@ impl NativeRenderer {
         }
     }
 
+    /// Màn hình đã nhận khung trước, có thể vẽ khung kế tiếp.
+    pub fn frame_ready(&mut self) -> bool {
+        // Cửa sổ bị che có thể không báo nhịp, nên không chờ quá lâu.
+        self.ready = self.ready
+            || self.last_present.elapsed() > Duration::from_millis(40)
+            || unsafe { WaitForSingleObject(self.latency.0, 0) } == WAIT_OBJECT_0;
+        self.ready
+    }
+
+    pub fn mark_frame_ready(&mut self) {
+        self.ready = true;
+    }
+
+    pub fn frame_latency_handle(&self) -> HANDLE {
+        self.latency.0
+    }
+
     pub fn begin_frame(&mut self, sharpness: &str, theme: Theme) {
         if self.theme != theme {
             self.theme = theme;
@@ -512,7 +583,12 @@ impl NativeRenderer {
                     return;
                 }
             }
-            let hr = self.swap_chain.Present(0, Default::default());
+            if self.prerendering {
+                return;
+            }
+            let hr = self.swap_chain.Present(1, Default::default());
+            self.ready = false;
+            self.last_present = Instant::now();
             if is_lost_hr(hr.0) {
                 self.device_lost = true;
             }

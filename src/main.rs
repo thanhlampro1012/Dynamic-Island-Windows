@@ -18,6 +18,7 @@ mod piewheel_link;
 mod renderer;
 mod system;
 mod theme;
+mod toast_ids;
 mod tray;
 mod ui;
 mod win_app;

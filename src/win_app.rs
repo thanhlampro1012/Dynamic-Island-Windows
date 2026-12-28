@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::notifications::NotificationWatcher;
-use crate::notify_store::NotifyInput;
+use crate::notify_store::{ActivePopup, NotifyInput};
 use crate::perf::HighResTimer;
 use crate::renderer::NativeRenderer;
 use crate::tray::{
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT,
-    WPARAM,
+    WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH,
@@ -175,6 +175,8 @@ const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
 const WM_OPEN_DOCUMENTS: u32 = WM_APP + 15;
 const WM_APP_NOTIF: u32 = WM_APP + 16;
 const WM_REPLY_RESULT: u32 = WM_APP + 17;
+/// Khoảng cách khung hình dài hơn mức này là chuyển động chậm (thanh đếm ngược), hẹn bằng đồng hồ.
+const SLOW_FRAME_US: u64 = 20_000;
 const WM_APP_ICON_READY: u32 = WM_APP + 18;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -713,11 +715,13 @@ fn sync_window_visibility(
             ctx.mouse_tracked = false;
             if let Some(renderer) = renderer_opt.as_mut() {
                 renderer.hide_backdrop();
-                renderer.set_root_transform(0.0, 0.0, 1.0);
-                renderer.trim_gpu_soft();
             }
+            // Không trả độ mờ về 1 ở đây, nếu không nội dung cũ sẽ nháy lên trước khi cửa sổ ẩn.
             unsafe {
                 let _ = ShowWindow(ctx.hwnd, SW_HIDE);
+            }
+            if let Some(renderer) = renderer_opt.as_mut() {
+                renderer.trim_gpu_soft();
             }
             set_click_through(ctx.hwnd, true);
             ctx.click_through = true;
@@ -754,11 +758,18 @@ fn sync_window_visibility(
 
     if !ctx.window_shown {
         ctx.pending_gpu_release = false;
-        let had_renderer = renderer_opt.is_some();
         let Some(renderer) = ensure_renderer(ctx, renderer_opt, retry_at) else {
             return;
         };
-        if !had_renderer {
+        // Nạp chữ, icon và GPU xong mới tính giờ, để popup trượt đủ từ đầu.
+        let now = Instant::now();
+        let entering = |p: &ActivePopup| p.paused_remaining_ms.is_none() && !p.is_leaving(now);
+        if want_mode == WindowMode::BottomRight
+            && ctx.ui.notify.popup.as_ref().is_some_and(entering)
+        {
+            renderer.prerendering = true;
+            ctx.ui.render(renderer);
+            renderer.prerendering = false;
             if let Some(p) = ctx.ui.notify.popup.as_mut() {
                 p.reanchor_start(Instant::now());
             }
@@ -2222,6 +2233,7 @@ pub fn run() {
         }
 
         let mut wait_us: Option<u64> = None;
+        let mut wait_for_screen = false;
         let mut drag_out_path: Option<String> = None;
 
         APP_CTX.with(|cell| {
@@ -2243,15 +2255,28 @@ pub fn run() {
                     }
                 }
 
-                if ctx.ui.window_mode() == WindowMode::BottomRight && ctx.ui.is_animating() {
-                    let _ = sync_taskbar_live(ctx);
-                }
-
                 let frame_interval = ctx.ui.frame_interval_us(ctx.monitor_hz);
                 let animating = frame_interval.is_some();
                 let deadline_due = ctx.ui.next_deadline_us().is_some_and(|us| us <= 1_500);
+                // Tin nhắn Win32 hay đánh thức vòng lặp giữa chừng: chỉ vẽ khi đã tới nhịp.
+                let since_last = last_frame.elapsed().as_micros() as u64;
+                let next_frame_us = frame_interval.map(|us| match us {
+                    // Chuyển động nhanh đi theo nhịp màn hình.
+                    ..=SLOW_FRAME_US => 0,
+                    _ => us.saturating_sub(since_last + 1_000),
+                });
+                let wanted = ctx.ui.dirty || deadline_due || next_frame_us == Some(0);
+                let screen_busy = wanted
+                    && ctx.window_shown
+                    && renderer_opt.as_mut().is_some_and(|r| !r.frame_ready());
 
-                if animating || ctx.ui.dirty || deadline_due {
+                if screen_busy {
+                    wait_for_screen = true;
+                    wait_us = Some(40_000);
+                } else if wanted {
+                    if animating && ctx.ui.window_mode() == WindowMode::BottomRight {
+                        let _ = sync_taskbar_live(ctx);
+                    }
                     let frame_start = Instant::now();
                     let dt = if animating {
                         frame_start
@@ -2281,15 +2306,21 @@ pub fn run() {
 
                     if let Some(interval_us) = ctx.ui.frame_interval_us(ctx.monitor_hz) {
                         let spent_us = frame_start.elapsed().as_micros() as u64;
-                        wait_us = Some(interval_us.saturating_sub(spent_us).max(1_000));
+                        wait_for_screen = ctx.window_shown && interval_us <= SLOW_FRAME_US;
+                        wait_us = Some(if wait_for_screen {
+                            40_000
+                        } else {
+                            interval_us.saturating_sub(spent_us).max(1_000)
+                        });
                     } else if let Some(deadline_sleep) = ctx.ui.next_deadline_us() {
                         wait_us = Some(deadline_sleep);
                     }
                 } else {
                     sync_window_visibility(ctx, &mut renderer_opt, &mut device_lost_retry_at);
-                    if let Some(deadline_sleep) = ctx.ui.next_deadline_us() {
-                        wait_us = Some(deadline_sleep);
-                    }
+                    wait_us = match (next_frame_us, ctx.ui.next_deadline_us()) {
+                        (Some(a), Some(b)) => Some(a.min(b).max(500)),
+                        (a, b) => a.or(b),
+                    };
                 }
 
                 // Một frame tĩnh cũng có thể mất thiết bị. Hẹn vẽ lại ngay cả khi
@@ -2337,13 +2368,21 @@ pub fn run() {
                 Some(us) if us >= 500 => {
                     let waited = if let Some(h) = frame_timer.raw_handle() {
                         if frame_timer.arm_us(us) {
-                            let handles: [HANDLE; 1] = [h];
-                            let _ = MsgWaitForMultipleObjectsEx(
-                                Some(&handles),
+                            let screen = renderer_opt.as_mut().filter(|_| wait_for_screen);
+                            let mut handles = [h, HANDLE::default()];
+                            let count = 1 + screen.is_some() as usize;
+                            if let Some(r) = &screen {
+                                handles[1] = r.frame_latency_handle();
+                            }
+                            let woke = MsgWaitForMultipleObjectsEx(
+                                Some(&handles[..count]),
                                 INFINITE,
                                 QS_ALLINPUT,
                                 MWMO_INPUTAVAILABLE,
                             );
+                            if let (Some(r), 1) = (screen, woke.0.wrapping_sub(WAIT_OBJECT_0.0)) {
+                                r.mark_frame_ready();
+                            }
                             true
                         } else {
                             false

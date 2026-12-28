@@ -2,6 +2,13 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.2 (2026-12-28)
+
+- Nhận tin mới sau vài trăm ms thay vì vài giây. App chỉ đọc số thứ tự tin mới từ dữ liệu thông báo của Windows, không hỏi lại cả danh sách mỗi 1,5 giây, nên dịch vụ thông báo của Windows không còn tốn CPU liên tục.
+- Vẽ đúng nhịp màn hình (vsync). Popup trượt vào, trượt ra bằng bộ dựng hình của Windows.
+- Nhiều tin tới liền nhau: popup đứng yên và đổi nội dung, không trượt lại từ đầu.
+- Popup đầu tiên trượt đủ từ đầu thay vì nhảy vào giữa chừng.
+
 ## v1.9.1 (2026-12-28)
 
 - Mọi app hiện icon gốc do Windows cung cấp, gồm app Microsoft Store, app web đã cài và thông báo hệ thống. Chữ viết tắt chỉ còn dùng khi app không có icon.

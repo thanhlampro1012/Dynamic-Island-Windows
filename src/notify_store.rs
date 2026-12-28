@@ -14,6 +14,8 @@ pub const OVERFLOW_APP_ID: &str = "__overflow__";
 pub const MAX_POPOVER_ITEMS: usize = 5;
 pub const POPUP_ENTER_MS: u64 = 300;
 pub const POPUP_EXIT_MS: u64 = 240;
+/// Thời gian chữ mới hiện dần khi thay tin ngay trên popup đang mở.
+pub const POPUP_SWAP_MS: u64 = 160;
 const POPOVER_GRACE_MS: u64 = 280;
 /// Số tin giữ lại để xem sau khi đã đọc. Chỉ nằm trong RAM.
 pub const MAX_HISTORY: usize = 50;
@@ -94,6 +96,10 @@ pub struct ActivePopup {
     pub duration_ms: u64,
     /// Khi người dùng rê chuột vào Popup hoặc đang gõ Reply: đóng băng thanh đếm ngược tại số ms còn lại.
     pub paused_remaining_ms: Option<u64>,
+    /// Lúc popup bắt đầu trượt vào. Tách khỏi `shown_at` vì tạm dừng đếm ngược làm mốc kia dời đi.
+    pub enter_at: Instant,
+    /// Lúc tin mới thay chỗ tin cũ mà không trượt lại từ đầu.
+    pub swapped_at: Option<Instant>,
 }
 
 impl ActivePopup {
@@ -159,7 +165,7 @@ impl ActivePopup {
             let k = ease_in_cubic(exit_ms / POPUP_EXIT_MS as f32);
             return ((1.0 - k).clamp(0.0, 1.0), 16.0 * k, 3.0 * k);
         }
-        let enter_ms = now.saturating_duration_since(self.shown_at).as_secs_f32() * 1000.0;
+        let enter_ms = now.saturating_duration_since(self.enter_at).as_secs_f32() * 1000.0;
         if enter_ms < POPUP_ENTER_MS as f32 {
             let k = ease_out_quint(enter_ms / POPUP_ENTER_MS as f32);
             return (k, 22.0 * (1.0 - k), 4.0 * (1.0 - k));
@@ -167,15 +173,35 @@ impl ActivePopup {
         (1.0, 0.0, 0.0)
     }
 
+    /// Đang trượt ra, hoặc đã trượt ra xong.
+    pub fn is_leaving(&self, now: Instant) -> bool {
+        self.paused_remaining_ms.is_none() && now >= self.expires_at
+    }
+
+    /// Độ rõ của chữ khi tin mới vừa thay chỗ tin cũ.
+    pub fn content_alpha(&self, now: Instant, reduce_motion: bool) -> f32 {
+        match self.swapped_at {
+            Some(t) if !reduce_motion => {
+                let ms = now.saturating_duration_since(t).as_secs_f32() * 1000.0;
+                0.25 + 0.75 * ease_out_quint((ms / POPUP_SWAP_MS as f32).min(1.0))
+            }
+            _ => 1.0,
+        }
+    }
+
     /// `true` trong lúc popup đang trượt vào (300ms) hoặc trượt ra (240ms) cần full Hz màn hình.
     pub fn is_transitioning(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.shown_at) < Duration::from_millis(POPUP_ENTER_MS)
+        now.saturating_duration_since(self.enter_at) < Duration::from_millis(POPUP_ENTER_MS)
+            || self.swapped_at.is_some_and(|t| {
+                now.saturating_duration_since(t) < Duration::from_millis(POPUP_SWAP_MS)
+            })
             || (self.paused_remaining_ms.is_none() && now >= self.expires_at)
     }
 
     /// Neo lại mốc `shown_at` ngay khung hình đầu tiên sau khi khởi tạo GPU xong để không bao giờ bị mất hiệu ứng trượt vào!
     pub fn reanchor_start(&mut self, now: Instant) {
         self.shown_at = now;
+        self.enter_at = now;
         self.expires_at = now + Duration::from_millis(self.duration_ms);
         self.paused_remaining_ms = None;
     }
@@ -367,6 +393,9 @@ impl NotifyStore {
             return (id, None);
         }
 
+        // Nhiều tin tới liền nhau: popup đứng yên, chỉ đổi nội dung.
+        let open = self.popup.as_ref().filter(|p| !p.is_leaving(now));
+        let (enter_at, swapped_at) = open.map_or((now, None), |p| (p.enter_at, Some(now)));
         self.open_app = None;
         self.popover_opened_at = None;
         self.close_popover_at = None;
@@ -377,6 +406,8 @@ impl NotifyStore {
             expires_at: now + Duration::from_millis(dur),
             duration_ms: dur,
             paused_remaining_ms: None,
+            enter_at,
+            swapped_at,
         });
         (id, None)
     }
@@ -918,6 +949,25 @@ mod tests {
         assert!(st.tick(t0 + Duration::from_millis(4500 + POPUP_EXIT_MS + 10), 650));
         assert!(!st.has_popup(t0 + Duration::from_millis(4500 + POPUP_EXIT_MS + 10)));
         assert!(st.has_unread());
+    }
+
+    #[test]
+    fn burst_updates_the_open_popup_without_sliding_again() {
+        let mut st = NotifyStore::new();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        st.push(mk("messenger", "A", None), t0, 4500);
+        st.push(mk("messenger", "B", None), at(700), 4500);
+        let p = st.popup.as_ref().unwrap();
+        assert_eq!(p.item.title, "B");
+        assert_eq!(p.visual_state(at(700), false), (1.0, 0.0, 0.0));
+        assert!(p.content_alpha(at(700), false) < 0.5);
+        assert_eq!(p.content_alpha(at(900), false), 1.0);
+        assert!(p.is_transitioning(at(750)) && !p.is_transitioning(at(900)));
+        // Popup đang trượt ra thì tin mới vào lại từ đầu.
+        st.push(mk("messenger", "C", None), at(5300), 4500);
+        let p = st.popup.as_ref().unwrap();
+        assert!(p.swapped_at.is_none() && p.visual_state(at(5300), false).0 < 0.1);
     }
 
     #[test]

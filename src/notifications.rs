@@ -1,11 +1,13 @@
 //! Nhận thông báo WinRT qua sự kiện, định kỳ đối chiếu với Action Center.
 
+use crate::toast_ids::ToastIds;
 use crate::{app_icons, system};
 use dynamic_rust::notify_store::NotifyInput;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -14,7 +16,8 @@ use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{
-    KnownNotificationBindings, NotificationKinds, UserNotificationChangedEventArgs,
+    KnownNotificationBindings, NotificationKinds, UserNotification,
+    UserNotificationChangedEventArgs,
 };
 
 #[derive(Clone, Debug)]
@@ -22,6 +25,10 @@ pub struct WinToastEvent {
     pub aumid: String,
     pub input: NotifyInput,
 }
+
+/// Nhịp xem có tin mới. Mỗi lần chỉ mất khoảng 0,1 ms.
+const NEW_TOAST_CHECK: Duration = Duration::from_millis(250);
+const MAX_READ_TRIES: u8 = 12;
 
 enum Cmd {
     Changed,
@@ -79,7 +86,8 @@ impl NotificationWatcher {
                 }
 
                 // Khởi tạo seed các tin cũ đang nằm sẵn trong Action Center để không hiện lại lúc mới mở máy
-                if allowed {
+                let mut ids = ToastIds::open();
+                if allowed && ids.is_none() {
                     if let Some(ref l) = listener {
                         let _ = collect_new_toasts(
                             l,
@@ -91,6 +99,7 @@ impl NotificationWatcher {
                     }
                 }
 
+                let mut list_cost = Duration::ZERO;
                 let push_events = |events: Vec<WinToastEvent>| {
                     if !events.is_empty() {
                         if let Ok(mut guard) = inbox_bg.lock() {
@@ -101,6 +110,53 @@ impl NotificationWatcher {
                     }
                 };
 
+                // Đường nhanh: chỉ đọc số thứ tự tin mới rồi lấy đúng tin đó.
+                let mut pending: Vec<(u32, u8)> = Vec::new();
+                let mut failures = 0u32;
+                while let (true, Some(l), Some(db)) = (allowed, &listener, ids.as_mut()) {
+                    match cmd_rx.recv_timeout(NEW_TOAST_CHECK) {
+                        Ok(Cmd::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            if com_ok {
+                                CoUninitialize();
+                            }
+                            return;
+                        }
+                        Ok(Cmd::Remove(gone)) => {
+                            for id in gone {
+                                let _ = l.RemoveNotification(id);
+                            }
+                        }
+                        Ok(Cmd::Changed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    match db.take_new() {
+                        Some(new) => {
+                            failures = 0;
+                            pending.extend(new.into_iter().map(|id| (id, 0)));
+                        }
+                        None => failures += 1,
+                    }
+                    let mut events = Vec::new();
+                    pending.retain_mut(|(id, tries)| {
+                        *tries += 1;
+                        let read = l
+                            .GetNotification(*id)
+                            .map(|n| read_toast(&n, *id, toast_binding.as_ref()));
+                        match read {
+                            Ok(Toast::Ready(event)) => events.push(*event),
+                            Ok(Toast::Ignored) => {}
+                            // Tin vừa ghi có thể chưa đọc được ngay, hoặc đã bị app gửi thu hồi.
+                            _ => return *tries < MAX_READ_TRIES,
+                        }
+                        false
+                    });
+                    push_events(events);
+                    if failures >= 40 {
+                        // Dữ liệu không còn đọc được: quay về cách hỏi cả danh sách.
+                        ids = None;
+                        seeded = false;
+                    }
+                }
+
                 loop {
                     // Khi đã gắn event WinRT `NotificationChanged` (nhận tin mới tức thời < 10ms):
                     // chỉ cần fallback sync 15 giây/lần để dọn tin cũ -> giảm ~90% CPU nền khi rảnh!
@@ -109,7 +165,8 @@ impl NotificationWatcher {
                     } else if event_attached {
                         Duration::from_secs(15)
                     } else {
-                        Duration::from_millis(1500)
+                        // Hỏi danh sách rất tốn khi Action Center có nhiều tin, nên giãn ra theo.
+                        Duration::from_millis(1500).max(list_cost * 4)
                     };
                     match cmd_rx.recv_timeout(wait) {
                         Ok(Cmd::Stop) => break,
@@ -160,13 +217,16 @@ impl NotificationWatcher {
                                         );
                                     }
                                 } else {
-                                    push_events(collect_new_toasts(
+                                    let asked = Instant::now();
+                                    let events = collect_new_toasts(
                                         l,
                                         toast_binding.as_ref(),
                                         &mut seen,
                                         &mut active_ids,
                                         &mut seeded,
-                                    ));
+                                    );
+                                    list_cost = asked.elapsed();
+                                    push_events(events);
                                 }
                             }
                         }
@@ -641,40 +701,65 @@ fn collect_new_toasts(
             continue;
         }
 
-        let app_info = n.AppInfo().ok();
-        let aumid = app_info
-            .as_ref()
-            .and_then(|a| a.AppUserModelId().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        // Bỏ qua thông báo AI.* (các AI agent đi thẳng qua WM_COPYDATA IPC để nhanh hơn và không bị đúp)
-        if aumid.starts_with("AI.") || aumid.eq_ignore_ascii_case("Rustamic") {
-            seen.insert(wid);
-            continue;
+        match read_toast(&n, wid, toast_binding) {
+            Toast::Ready(event) => {
+                seen.insert(wid);
+                out.push(*event);
+            }
+            Toast::Ignored => {
+                seen.insert(wid);
+            }
+            Toast::NotReady => {}
         }
+    }
 
-        let raw_app = app_info
-            .as_ref()
-            .and_then(|a| a.DisplayInfo().ok())
-            .and_then(|d| d.DisplayName().ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
+    finish_snapshot(seen, active_ids, seeded, complete);
+    out
+}
 
-        let mut lines: Vec<String> = Vec::new();
-        if let Ok(notif) = n.Notification() {
-            if let Ok(vis) = notif.Visual() {
-                if let Some(bname) = toast_binding {
-                    if let Ok(binding) = vis.GetBinding(bname) {
-                        if let Ok(texts) = binding.GetTextElements() {
-                            let tc = texts.Size().unwrap_or(0);
-                            for j in 0..tc {
-                                if let Ok(el) = texts.GetAt(j) {
-                                    if let Ok(t) = el.Text() {
-                                        let s = sanitize(&t.to_string(), 260);
-                                        if !s.is_empty() {
-                                            lines.push(s);
-                                        }
+enum Toast {
+    Ready(Box<WinToastEvent>),
+    Ignored,
+    NotReady,
+}
+
+fn read_toast(
+    n: &UserNotification,
+    wid: u32,
+    toast_binding: Option<&windows::core::HSTRING>,
+) -> Toast {
+    let app_info = n.AppInfo().ok();
+    let aumid = app_info
+        .as_ref()
+        .and_then(|a| a.AppUserModelId().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
+    // Bỏ qua thông báo AI.* (các AI agent đi thẳng qua WM_COPYDATA IPC để nhanh hơn và không bị đúp)
+    if aumid.starts_with("AI.") || aumid.eq_ignore_ascii_case("Rustamic") {
+        return Toast::Ignored;
+    }
+
+    let raw_app = app_info
+        .as_ref()
+        .and_then(|a| a.DisplayInfo().ok())
+        .and_then(|d| d.DisplayName().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
+    let mut lines: Vec<String> = Vec::new();
+    if let Ok(notif) = n.Notification() {
+        if let Ok(vis) = notif.Visual() {
+            if let Some(bname) = toast_binding {
+                if let Ok(binding) = vis.GetBinding(bname) {
+                    if let Ok(texts) = binding.GetTextElements() {
+                        let tc = texts.Size().unwrap_or(0);
+                        for j in 0..tc {
+                            if let Ok(el) = texts.GetAt(j) {
+                                if let Ok(t) = el.Text() {
+                                    let s = sanitize(&t.to_string(), 260);
+                                    if !s.is_empty() {
+                                        lines.push(s);
                                     }
                                 }
                             }
@@ -683,49 +768,45 @@ fn collect_new_toasts(
                 }
             }
         }
-
-        if lines.is_empty() {
-            // WinRT có thể báo sự kiện trước khi nội dung sẵn sàng. Thử lại ở lượt sau.
-            continue;
-        }
-        seen.insert(wid);
-        let title = sanitize(&lines[0], 84);
-        let body = if lines.len() > 1 {
-            sanitize(&lines[1..].join(" · "), 280)
-        } else {
-            String::new()
-        };
-
-        let (app_id, app_name, badge, accent_hex, target_hint) =
-            classify_win_app(&aumid, &raw_app, &title, &body);
-        // Gmail mở trong Chrome mang mã của Chrome, nên không dùng mã đó để lấy icon.
-        let source = format!("{aumid} {raw_app}").to_ascii_lowercase();
-        let in_browser = !is_web_app(&aumid) && is_browser(&source) && !is_browser(&app_id);
-        let icon_source = if in_browser { "" } else { &aumid };
-        app_icons::remember_source(&app_id, icon_source, &app_name);
-        // Nạp trước ở luồng này để popup không khựng khi vẽ lần đầu.
-        let _ = app_icons::app_icon(&app_id, &target_hint);
-
-        out.push(WinToastEvent {
-            aumid,
-            input: NotifyInput {
-                app_id,
-                app_name,
-                badge,
-                accent_hex,
-                title,
-                body,
-                time_hm: system::local_time_hm(),
-                tag: None,
-                target_hint,
-                win_notif_id: Some(wid),
-                is_error: false,
-            },
-        });
     }
 
-    finish_snapshot(seen, active_ids, seeded, complete);
-    out
+    if lines.is_empty() {
+        // WinRT có thể báo sự kiện trước khi nội dung sẵn sàng. Thử lại ở lượt sau.
+        return Toast::NotReady;
+    }
+    let title = sanitize(&lines[0], 84);
+    let body = if lines.len() > 1 {
+        sanitize(&lines[1..].join(" · "), 280)
+    } else {
+        String::new()
+    };
+
+    let (app_id, app_name, badge, accent_hex, target_hint) =
+        classify_win_app(&aumid, &raw_app, &title, &body);
+    // Gmail mở trong Chrome mang mã của Chrome, nên không dùng mã đó để lấy icon.
+    let source = format!("{aumid} {raw_app}").to_ascii_lowercase();
+    let in_browser = !is_web_app(&aumid) && is_browser(&source) && !is_browser(&app_id);
+    let icon_source = if in_browser { "" } else { &aumid };
+    app_icons::remember_source(&app_id, icon_source, &app_name);
+    // Nạp trước ở luồng này để popup không khựng khi vẽ lần đầu.
+    let _ = app_icons::app_icon(&app_id, &target_hint);
+
+    Toast::Ready(Box::new(WinToastEvent {
+        aumid,
+        input: NotifyInput {
+            app_id,
+            app_name,
+            badge,
+            accent_hex,
+            title,
+            body,
+            time_hm: system::local_time_hm(),
+            tag: None,
+            target_hint,
+            win_notif_id: Some(wid),
+            is_error: false,
+        },
+    }))
 }
 
 #[cfg(test)]
