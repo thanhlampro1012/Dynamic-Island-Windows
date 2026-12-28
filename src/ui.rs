@@ -4060,6 +4060,7 @@ impl UiState {
         let th = self.theme;
         let tr = i18n::tr(Lang::from_code(&self.config.language));
         let radius = 10.0 * s;
+        let accent = Rgba::from_hex(&it.accent_hex, 1.0);
         r.fill_rounded_rect(card.x, card.y, card.w, card.h, radius, th.card().fade(fade));
         r.draw_rounded_rect(
             card.x + 0.5,
@@ -4070,6 +4071,7 @@ impl UiState {
             1.0,
             th.divider().fade(fade),
         );
+        r.fill_accent_card(card.x, card.y, card.w, card.h, radius, accent, fade);
         let mid = card.y + head_h * 0.5 + 1.0 * s;
         let logo_r = (head_h * 0.34).min(9.0 * s);
         let logo_x = card.x + 9.0 * s + logo_r;
@@ -4113,8 +4115,7 @@ impl UiState {
             ty.family,
             theme::SMALL * ty.fs,
             theme::STRONG,
-            th.tinted_text(Rgba::from_hex(&it.accent_hex, 1.0))
-                .fade(fade),
+            th.text.fade(fade),
             TextAlign::Left,
             ty.crisp,
         );

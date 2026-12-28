@@ -643,6 +643,65 @@ impl NativeRenderer {
         }
     }
 
+    /// Ánh màu của app: đậm nhất gần logo, nhạt dần tới mép đối diện.
+    fn make_accent_glow(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        acc: Rgba,
+        fade: f32,
+    ) -> Option<ID2D1RadialGradientBrush> {
+        // Giảm cường độ màu sáng để chữ trắng trên nền kính vẫn dễ đọc.
+        let brightness = 0.213 * acc.r + 0.715 * acc.g + 0.072 * acc.b;
+        let depth = if self.theme.dark { 0.72 } else { 1.0 };
+        let strength = fade * depth * (1.0 - 0.65 * (brightness - 0.42).max(0.0));
+        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP {
+            position,
+            color: acc.with_alpha(a * strength).to_d2d(),
+        };
+        self.make_radial_brush(
+            D2D_POINT_2F {
+                x: x + w * 0.075,
+                y: y + h * 0.22,
+            },
+            w.max(1.0),
+            (h * 1.17).max(1.0),
+            &[stop(0.0, 0.30), stop(0.48, 0.155), stop(1.0, 0.045)],
+        )
+    }
+
+    /// Phủ ánh màu của app lên một khối nằm trong khung kính, cùng kiểu với popup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_accent_card(&self, x: f32, y: f32, w: f32, h: f32, r: f32, acc: Rgba, fade: f32) {
+        if self.theme.contrast || fade <= 0.005 {
+            return;
+        }
+        if let Some(brush) = self.make_accent_glow(x, y, w, h, acc, fade) {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe { self.dc.FillRoundedRectangle(&rr, &brush) };
+        }
+        self.draw_rounded_rect(
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            r,
+            1.0,
+            acc.with_alpha(0.17 * fade),
+        );
+    }
+
     /// Vẽ vỏ Kính lỏng (Liquid Glass) trong trẻo + ánh màu thương hiệu khúc xạ tùy chọn (`accent`)
     /// + bóng đổ tán xạ mềm 4 lớp + viền pha lê sáng đỉnh/đáy, kèm hệ số mờ `fade` (`0.0..=1.0`).
     #[allow(clippy::too_many_arguments)]
@@ -836,32 +895,7 @@ impl NativeRenderer {
             let key = (r_u8 << 24) | (g_u8 << 16) | (b_u8 << 8) | fq;
             if self.radial_glow_key != key || self.radial_glow.is_none() {
                 self.radial_glow_key = key;
-                // Giảm cường độ màu sáng để chữ trắng trên nền kính vẫn dễ đọc.
-                let brightness = 0.213 * acc.r + 0.715 * acc.g + 0.072 * acc.b;
-                let depth = if th.dark { 0.72 } else { 1.0 };
-                let strength = f * depth * (1.0 - 0.65 * (brightness - 0.42).max(0.0));
-                self.radial_glow = self.make_radial_brush(
-                    D2D_POINT_2F {
-                        x: glow_cx,
-                        y: glow_cy,
-                    },
-                    radius_x,
-                    radius_y,
-                    &[
-                        D2D1_GRADIENT_STOP {
-                            position: 0.0,
-                            color: acc.with_alpha(0.30 * strength).to_d2d(),
-                        },
-                        D2D1_GRADIENT_STOP {
-                            position: 0.48,
-                            color: acc.with_alpha(0.155 * strength).to_d2d(),
-                        },
-                        D2D1_GRADIENT_STOP {
-                            position: 1.0,
-                            color: acc.with_alpha(0.045 * strength).to_d2d(),
-                        },
-                    ],
-                );
+                self.radial_glow = self.make_accent_glow(x, y, w, h, acc, f);
             }
             if let Some(ref rad_brush) = self.radial_glow {
                 unsafe {

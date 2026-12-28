@@ -2,6 +2,10 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.5 (2026-12-28)
+
+- Trong danh sách `+N`, mỗi khối có lại màu nền riêng của app, cùng kiểu với popup. Tên app chuyển sang màu chữ chính để luôn rõ trên nền màu.
+
 ## v1.9.4 (2026-12-28)
 
 - Nút gom `+N` tách tin theo từng app: mỗi app một khối có icon, tên, số tin và nút *Đọc hết* riêng. App nhắn tin đứng trước. Trước đây tin của mọi app nằm chung một danh sách theo giờ.
