@@ -28,15 +28,20 @@
   - **Tự động tắt banner trùng của Windows** (`notifyHideWindowsBanners`), sao lưu giá trị gốc vào `bannerBackup` trong `config.json` và khôi phục lại khi thoát app, tắt máy hoặc tắt tùy chọn.
 - **Tìm tài liệu nhanh qua Kensaku (`TopCenter`)**: kích hoạt qua PieWheel hoặc menu khay; hiển thị trích đoạn có tô sáng từ khóa, xem nhanh bằng `Space`, kéo-thả file trực tiếp sang Zalo/Chrome/Explorer, mở thư mục (`Ctrl+Enter`) hoặc chép đường dẫn (`Ctrl+C`).
 - **Ghi chú nhanh (`Quick Note`)**: lưu 1 dòng kèm dấu thời gian vào `%USERPROFILE%\Documents\DynamicIsland_Notes.md` (hoặc `notesPath` tùy chỉnh); giữ nguyên nội dung đang nhập và báo lỗi rõ nếu không ghi được file.
+- **Cài đặt** (menu khay): đổi giao diện, màu nhấn, cỡ chữ, thời gian hiện popup và các tùy chọn khác, xem trước ngay trên popup mẫu. Dùng được bằng chuột hoặc phím mũi tên.
+- **Lịch sử thông báo** (menu khay): xem lại tối đa 50 tin gần nhất của phiên đang chạy. `Enter` mở app gửi tin.
+- **Không làm phiền** (`doNotDisturb`): tin vẫn vào khay và lịch sử nhưng không hiện popup. Khi có cửa sổ toàn màn hình, app cũng giữ im lặng như vậy.
 - **Khi chạy nền**, app hẹn giải phóng renderer sau 20 giây ẩn liên tục hoặc 120 giây nếu còn tin chưa đọc. RAM có thể tăng lại khi mở taskbar. Mức thực tế phụ thuộc GPU, nội dung và hoạt động của Windows.
 
 ---
 
 ## Màu nền và chữ
 
-Popup và danh sách thông báo phủ nhẹ màu của app lên nền kính xanh than và viền. Sắc màu rõ nhất gần logo rồi nhạt dần về bên phải. App chưa có màu riêng được gán màu ổn định theo tên. Với Segoe UI Variable Text mặc định, tên người gửi và nội dung cùng cỡ 13,5 DIP với độ đậm lần lượt là 600 và 400. Giờ gửi dùng 11 DIP / 500. Tăng `fontScale` để phóng chữ. Danh sách chừa thêm chiều cao theo từng dòng và cho phép cuộn xem các tin còn lại.
+Popup và danh sách thông báo phủ nhẹ màu của app lên nền và viền. Sắc màu rõ nhất gần logo rồi nhạt dần về bên phải. App chưa có màu riêng được gán màu ổn định theo tên. Với Segoe UI Variable Text mặc định, tên người gửi và nội dung cùng cỡ 13,5 DIP với độ đậm lần lượt là 600 và 400. Giờ gửi và tên app dùng 11 DIP. Tăng `fontScale` để phóng chữ, popup sẽ cao thêm tương ứng. Danh sách chừa thêm chiều cao theo từng dòng và cho phép cuộn xem các tin còn lại.
 
-Khi bộ màu, font và độ đậm trùng mặc định cũ, app chuyển sang `midnight`. Các thiết lập riêng như `notesPath` và `fontScale` vẫn được giữ. Thay đổi `fontWeight` để điều chỉnh độ đậm của nội dung tin nhắn.
+`theme` nhận `auto` (theo Windows), `dark` hoặc `light`. Màu của app chỉ dùng cho logo, nền và viền, còn đỏ và vàng dành cho lỗi và việc cần duyệt. Muốn thấy kính trong suốt, bật *Settings → Personalization → Colors → Transparency effects* trong Windows. Khi mục này tắt, app tô nền đặc.
+
+Mọi màu và cỡ chữ nằm trong [`src/theme.rs`](src/theme.rs). Thay đổi `fontWeight` để điều chỉnh độ đậm của nội dung tin nhắn.
 
 ## Phối hợp cùng hệ sinh thái
 

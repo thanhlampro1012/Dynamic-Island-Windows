@@ -4,10 +4,11 @@ use crate::notify_store::NotifyInput;
 use crate::perf::HighResTimer;
 use crate::renderer::NativeRenderer;
 use crate::tray::{
-    TrayIcon, CMD_CLEAR_NOTIFS, CMD_DOCUMENT_SEARCH, CMD_OPEN_NOTES, CMD_QUICK_CAPTURE, CMD_QUIT,
-    CMD_TOGGLE_HIDE_TASKBAR, CMD_TOGGLE_STARTUP,
+    TrayIcon, CMD_CLEAR_NOTIFS, CMD_DOCUMENT_SEARCH, CMD_HISTORY, CMD_OPEN_NOTES,
+    CMD_QUICK_CAPTURE, CMD_QUIT, CMD_SETTINGS, CMD_TOGGLE_DND, CMD_TOGGLE_HIDE_TASKBAR,
+    CMD_TOGGLE_STARTUP,
 };
-use crate::ui::{ToastKind, UiEffect, UiState, WindowMode, CANVAS_H, CANVAS_W};
+use crate::ui::{PanelKind, ToastKind, UiEffect, UiState, WindowMode, CANVAS_H, CANVAS_W};
 use crate::{clipboard, config, i18n, perf, piewheel_link, system, tray};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -52,9 +53,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_LONG_PTR_INDEX, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
     WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_UNICHAR: u32 = 0x0109;
@@ -879,6 +880,7 @@ fn open_documents(ctx: &mut AppContext, query: String) {
     ctx.ui.dock_bottom = false;
     ctx.monitor_hz = perf::detect_monitor_refresh_hz_for_window(ctx.hwnd).clamp(60, 240);
 
+    ctx.ui.refresh_theme();
     ctx.ui.open_documents(query);
     unsafe {
         let mut enabled = windows::Win32::Foundation::BOOL(1);
@@ -948,7 +950,36 @@ fn close_documents(ctx: &mut AppContext, restore: bool) {
     }
 }
 
+/// Ghi nhận ứng dụng toàn màn hình. Tin tới lúc này vào khay và lịch sử, không bật popup.
+fn sync_fullscreen(ctx: &mut AppContext) {
+    let on = ctx.ui.config.fullscreen_auto_hide && system::is_fullscreen_app_active(ctx.hwnd);
+    if ctx.ui.fullscreen != on {
+        ctx.ui.fullscreen = on;
+        ctx.ui.dirty = true;
+    }
+}
+
 fn open_quick_note(ctx: &mut AppContext) {
+    place_top_window(ctx);
+    ctx.ui.open_quick_note();
+    ctx.pending_focus_input = true;
+}
+
+fn open_panel(ctx: &mut AppContext, kind: PanelKind) {
+    place_top_window(ctx);
+    ctx.ui.open_panel(kind);
+    ctx.pending_focus_input = true;
+}
+
+fn close_panel(ctx: &mut AppContext, restore: bool) {
+    if ctx.ui.close_panel() {
+        set_window_focusable(ctx.hwnd, false);
+        restore_foreground(ctx, restore);
+    }
+}
+
+/// Đặt cửa sổ ở giữa mép trên màn hình có con trỏ và nhớ cửa sổ đang dùng để trả lại focus.
+fn place_top_window(ctx: &mut AppContext) {
     close_documents(ctx, false);
     ctx.prev_foreground = Some(unsafe { GetForegroundWindow() });
     let mut point = POINT::default();
@@ -961,8 +992,7 @@ fn open_quick_note(ctx: &mut AppContext) {
     ctx.dpi = dpi;
     ctx.ui.dock_bottom = false;
     ctx.monitor_hz = perf::detect_monitor_refresh_hz_for_window(ctx.hwnd).clamp(60, 240);
-    ctx.ui.open_quick_note();
-    ctx.pending_focus_input = true;
+    ctx.ui.refresh_theme();
 }
 
 fn close_quick_note(ctx: &mut AppContext, restore: bool) {
@@ -971,6 +1001,10 @@ fn close_quick_note(ctx: &mut AppContext, restore: bool) {
     }
     ctx.ui.close_quick_note();
     set_window_focusable(ctx.hwnd, false);
+    restore_foreground(ctx, restore);
+}
+
+fn restore_foreground(ctx: &mut AppContext, restore: bool) {
     if restore {
         if let Some(prev) = ctx.prev_foreground.take() {
             unsafe {
@@ -1147,6 +1181,15 @@ fn apply_effects(ctx: &mut AppContext, effects: Vec<UiEffect>) {
             UiEffect::SaveConfig => {
                 let _ = config::save_config(&ctx.ui.config);
             }
+            UiEffect::ApplySettings => {
+                if !ctx.ui.config.notify_hide_windows_banners
+                    && !ctx.ui.config.banner_backup.is_empty()
+                {
+                    system::restore_windows_banners(&mut ctx.ui.config.banner_backup);
+                }
+                let _ = config::save_config(&ctx.ui.config);
+            }
+            UiEffect::ClosePanel => close_panel(ctx, true),
             UiEffect::RevealDocument(path) => {
                 if std::process::Command::new("explorer.exe")
                     .arg(format!("/select,{}", path.display()))
@@ -1512,6 +1555,13 @@ unsafe extern "system" fn wnd_proc(
             let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
                 && (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) == 0;
             let handled = with_ctx(|ctx| {
+                if ctx.ui.panel.is_some() {
+                    let Some(eff) = ctx.ui.on_panel_key(vk) else {
+                        return false;
+                    };
+                    apply_effects(ctx, eff);
+                    return true;
+                }
                 if ctx.ui.focused_field.is_none() {
                     if ctx.ui.window_mode() == WindowMode::BottomRight
                         && ctx.ui.notify.open_app.is_some()
@@ -1627,6 +1677,7 @@ unsafe extern "system" fn wnd_proc(
                     close_documents(ctx, false);
                 }
                 close_quick_note(ctx, false);
+                close_panel(ctx, false);
                 if ctx.ui.close_notify_reply() {
                     set_window_focusable(ctx.hwnd, false);
                 }
@@ -1661,11 +1712,7 @@ unsafe extern "system" fn wnd_proc(
                     body,
                     error,
                 } => {
-                    if ctx.ui.config.fullscreen_auto_hide
-                        && system::is_fullscreen_app_active(ctx.hwnd)
-                    {
-                        return false;
-                    }
+                    sync_fullscreen(ctx);
                     let input = build_ipc_notify_input(
                         app,
                         group,
@@ -1735,13 +1782,10 @@ unsafe extern "system" fn wnd_proc(
         WM_APP_NOTIF => {
             with_ctx(|ctx| {
                 let events = ctx.notif_watcher.drain();
-                if events.is_empty()
-                    || !ctx.ui.config.notify_enabled
-                    || (ctx.ui.config.fullscreen_auto_hide
-                        && system::is_fullscreen_app_active(ctx.hwnd))
-                {
+                if events.is_empty() || !ctx.ui.config.notify_enabled {
                     return;
                 }
+                sync_fullscreen(ctx);
                 let mut config_dirty = false;
                 let tb = ctx.taskbar_cache.query(ctx.hwnd);
                 ctx.taskbar_hook
@@ -1842,6 +1886,10 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 TIMER_TASKBAR_POLL => {
+                    // Khay luôn hiện thì phải nhường chỗ khi có ứng dụng toàn màn hình.
+                    if !ctx.ui.config.notify_hide_with_taskbar {
+                        sync_fullscreen(ctx);
+                    }
                     let _ = sync_taskbar_live(ctx);
                     sync_taskbar_poll_timer(ctx);
                 }
@@ -1877,17 +1925,19 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_TRAY_MENU => {
-            let (lang, startup, hide_tb, has_unread, anchor_pt) = with_ctx(|ctx| {
+            let (lang, startup, hide_tb, has_unread, dnd, anchor_pt) = with_ctx(|ctx| {
                 (
                     i18n::Lang::from_code(&ctx.ui.config.language),
                     ctx.ui.config.start_with_windows,
                     ctx.ui.config.notify_hide_with_taskbar,
                     ctx.ui.notify.has_unread(),
+                    ctx.ui.config.do_not_disturb,
                     ctx.pending_tray_pt.take(),
                 )
             })
-            .unwrap_or((i18n::Lang::Vi, false, true, false, None));
-            let cmd = tray::show_context_menu(hwnd, lang, startup, hide_tb, has_unread, anchor_pt);
+            .unwrap_or((i18n::Lang::Vi, false, true, false, false, None));
+            let cmd =
+                tray::show_context_menu(hwnd, lang, startup, hide_tb, has_unread, dnd, anchor_pt);
             if cmd != 0 {
                 let _ = PostMessageW(hwnd, WM_COMMAND, WPARAM(cmd as usize), LPARAM(0));
             }
@@ -1908,6 +1958,12 @@ unsafe extern "system" fn wnd_proc(
                     ctx.ui.recompute_notify_layout();
                     ctx.ui.dirty = true;
                     sync_taskbar_poll_timer(ctx);
+                }),
+                CMD_SETTINGS => with_ctx(|ctx| open_panel(ctx, PanelKind::Settings)),
+                CMD_HISTORY => with_ctx(|ctx| open_panel(ctx, PanelKind::History)),
+                CMD_TOGGLE_DND => with_ctx(|ctx| {
+                    ctx.ui.config.do_not_disturb = !ctx.ui.config.do_not_disturb;
+                    let _ = config::save_config(&ctx.ui.config);
                 }),
                 CMD_CLEAR_NOTIFS => with_ctx(|ctx| {
                     let wids = ctx.ui.notify.clear_all();
@@ -1936,6 +1992,11 @@ unsafe extern "system" fn wnd_proc(
                 _ => None,
             };
             LRESULT(0)
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+            // Đổi sáng/tối hoặc tương phản cao trong Windows.
+            with_ctx(|ctx| ctx.ui.refresh_theme());
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DISPLAYCHANGE => {
             with_ctx(|ctx| refresh_display(ctx, ctx.dpi));

@@ -1,5 +1,6 @@
 use crate::app_icons;
 use crate::backdrop::CompositionBackdrop;
+use crate::theme::{self, Theme};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -16,11 +17,12 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_THREADING_MODE_SINGLE_THREADED,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_THREADING_MODE_SINGLE_THREADED,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -33,9 +35,9 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -46,7 +48,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {
     pub r: f32,
     pub g: f32,
@@ -81,6 +83,11 @@ impl Rgba {
 
     pub fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
+    }
+
+    /// Nhân độ trong suốt hiện có, dùng khi cả khối đang mờ dần.
+    pub fn fade(self, k: f32) -> Self {
+        Self::new(self.r, self.g, self.b, self.a * k)
     }
 
     pub fn to_d2d(self) -> D2D1_COLOR_F {
@@ -136,6 +143,7 @@ pub struct NativeRenderer {
     icon_bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
     format_cache: HashMap<TextFormatKey, IDWriteTextFormat>,
     width_cache: HashMap<u64, f32>,
+    pub theme: Theme,
     pub device_lost: bool,
     pub phys_w: u32,
     pub phys_h: u32,
@@ -305,6 +313,7 @@ impl NativeRenderer {
                 radial_glow_key: 0,
                 messenger_grad: None,
                 gemini_grad: None,
+                theme: Theme::build(true, theme::ACCENTS[0]),
                 capsule_alpha_q: 0,
                 icon_bitmaps: HashMap::with_capacity(8),
                 format_cache: HashMap::with_capacity(16),
@@ -429,7 +438,12 @@ impl NativeRenderer {
         }
     }
 
-    pub fn begin_frame(&self, sharpness: &str) {
+    pub fn begin_frame(&mut self, sharpness: &str, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.capsule_bg = None;
+            self.radial_glow = None;
+        }
         unsafe {
             self.dc.BeginDraw();
             let mode = match sharpness {
@@ -584,9 +598,15 @@ impl NativeRenderer {
             radiusY: (rad - 0.5).max(1.0),
         };
 
-        // Nền xanh than giữ chữ rõ khi desktop sáng. Không có kính thì tăng độ đục.
-        let base_alpha = if has_glass {
-            (opacity * 0.92).clamp(0.79, 0.90)
+        // Nền đủ đục để chữ phụ vẫn rõ khi phía sau là cửa sổ ngược màu.
+        // Không có kính thì tăng độ đục.
+        let th = self.theme;
+        let accent = accent.filter(|_| !th.contrast);
+        let base_alpha = if th.solid {
+            1.0
+        } else if has_glass {
+            let floor = if th.dark { 0.78 } else { 0.84 };
+            (opacity * 0.92).clamp(floor, 0.96)
         } else {
             (opacity + 0.04).clamp(0.88, 0.98)
         };
@@ -599,15 +619,29 @@ impl NativeRenderer {
                 self.capsule_bg = self.make_linear_brush(&[
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: Rgba::u8(24, 34, 51, eff_alpha).to_d2d(),
+                        color: theme::mix(th.surface, th.text, if th.dark { 0.035 } else { 0.0 })
+                            .with_alpha(eff_alpha)
+                            .to_d2d(),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 0.50,
-                        color: Rgba::u8(17, 26, 41, (eff_alpha + 0.04).min(0.96)).to_d2d(),
+                        color: th.surface.with_alpha((eff_alpha + 0.04).min(1.0)).to_d2d(),
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
-                        color: Rgba::u8(14, 21, 34, (eff_alpha + 0.06).min(0.98)).to_d2d(),
+                        color: theme::mix(
+                            th.surface,
+                            Rgba::new(0.0, 0.0, 0.0, 1.0),
+                            if th.contrast {
+                                0.0
+                            } else if th.dark {
+                                0.18
+                            } else {
+                                0.03
+                            },
+                        )
+                        .with_alpha((eff_alpha + 0.06).min(1.0))
+                        .to_d2d(),
                     },
                 ]);
                 self.capsule_sheen = self.make_linear_brush(&[
@@ -624,23 +658,28 @@ impl NativeRenderer {
                         color: Rgba::u8(255, 255, 255, 0.0).to_d2d(),
                     },
                 ]);
+                // Viền sáng trên nền tối, viền sẫm trên nền sáng, viền đặc khi tương phản cao.
+                let rim = if th.dark {
+                    Rgba::u8(210, 222, 240, 1.0)
+                } else {
+                    th.border
+                };
+                let k = match (th.contrast, th.dark) {
+                    (true, _) => 8.0,
+                    (_, true) => 1.0,
+                    _ => 2.6,
+                };
+                let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP {
+                    position,
+                    color: if th.contrast { th.text } else { rim }
+                        .with_alpha((a * k).min(1.0))
+                        .to_d2d(),
+                };
                 self.capsule_rim = self.make_linear_brush(&[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.0,
-                        color: Rgba::u8(226, 234, 248, 0.24).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.28,
-                        color: Rgba::u8(196, 210, 232, 0.13).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 0.74,
-                        color: Rgba::u8(152, 170, 196, 0.08).to_d2d(),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: Rgba::u8(198, 212, 234, 0.16).to_d2d(),
-                    },
+                    stop(0.0, 0.24),
+                    stop(0.28, 0.13),
+                    stop(0.74, 0.125),
+                    stop(1.0, 0.16),
                 ]);
             }
             unsafe {
@@ -649,11 +688,11 @@ impl NativeRenderer {
                     bg.SetEndPoint(D2D_POINT_2F { x, y: y + h });
                     self.dc.FillRoundedRectangle(&rr, bg);
                 } else {
-                    self.fill_rounded_rect(x, y, w, h, rad, Rgba::u8(17, 26, 41, eff_alpha));
+                    self.fill_rounded_rect(x, y, w, h, rad, th.surface.with_alpha(eff_alpha));
                 }
             }
         } else {
-            self.fill_rounded_rect(x, y, w, h, rad, Rgba::u8(17, 26, 41, eff_alpha));
+            self.fill_rounded_rect(x, y, w, h, rad, th.surface.with_alpha(eff_alpha));
         }
 
         // Màu đậm nhất gần logo, nhạt dần nhưng vẫn phủ đến mép đối diện.
@@ -1538,44 +1577,54 @@ impl NativeRenderer {
         let Some(fmt) = self.get_text_format(family, size, weight, align) else {
             return;
         };
-        let sx = x.round();
-        let sy = y.round();
+        // Bám vào điểm ảnh thật (không phải DIP) để các dòng cách đều ở 125% và 150%.
+        let origin = D2D_POINT_2F {
+            x: self.snap(x),
+            y: self.snap(y),
+        };
+        // Bóng đen chỉ có ích cho chữ sáng.
+        let shadow = crisp_shadow && theme::luminance(color) > 0.4;
         with_utf16(text, |wide| unsafe {
-            if crisp_shadow {
-                if let Ok(layout) = self.dwrite.CreateTextLayout(wide, &fmt, w, h) {
-                    self.set_brush(Rgba::new(0.0, 0.0, 0.0, 0.10 * color.a));
-                    self.dc.DrawTextLayout(
-                        D2D_POINT_2F { x: sx, y: sy + 0.6 },
-                        &layout,
-                        &self.brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    );
-                    self.set_brush(color);
-                    self.dc.DrawTextLayout(
-                        D2D_POINT_2F { x: sx, y: sy },
-                        &layout,
-                        &self.brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    );
-                    return;
-                }
-            }
-            self.set_brush(color);
-            let rect = D2D_RECT_F {
-                left: sx,
-                top: sy,
-                right: sx + w,
-                bottom: sy + h,
+            let Ok(layout) = self.dwrite.CreateTextLayout(wide, &fmt, w, h) else {
+                return;
             };
-            self.dc.DrawText(
-                wide,
-                &fmt,
-                &rect,
+            if shadow {
+                self.set_brush(Rgba::new(0.0, 0.0, 0.0, 0.10 * color.a));
+                self.dc.DrawTextLayout(
+                    D2D_POINT_2F {
+                        y: origin.y + 0.6,
+                        ..origin
+                    },
+                    &layout,
+                    &self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+            // Không cắt theo chiều dọc: dấu nặng và chân chữ có thể vượt nhẹ khỏi ô.
+            // Chiều ngang đã có dấu … của DirectWrite.
+            self.set_brush(color);
+            self.dc.DrawTextLayout(
+                origin,
+                &layout,
                 &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         });
+    }
+
+    /// Làm tròn một toạ độ hoặc khoảng cách (DIP) về điểm ảnh thật gần nhất.
+    pub fn snap(&self, v: f32) -> f32 {
+        let k = self.dpi / 96.0;
+        (v * k).round() / k
+    }
+
+    /// Dấu chấm than trong đĩa tròn, báo tin lỗi mà không chỉ dựa vào màu.
+    pub fn draw_alert_icon(&self, cx: f32, cy: f32, r: f32, color: Rgba) {
+        self.fill_circle(cx, cy, r, color);
+        let mark = theme::on_color(color).with_alpha(color.a);
+        let w = (r * 0.28).max(1.2);
+        self.draw_line(cx, cy - r * 0.48, cx, cy + r * 0.08, w, mark);
+        self.fill_circle(cx, cy + r * 0.50, w * 0.62, mark);
     }
 }
 

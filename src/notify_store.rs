@@ -1,5 +1,6 @@
 //! Bộ lưu trữ & state machine thông báo phân nhóm theo app/agent (thuần Rust, dễ test).
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 pub const MAX_PER_APP: usize = 12;
@@ -14,6 +15,8 @@ pub const MAX_POPOVER_ITEMS: usize = 5;
 pub const POPUP_ENTER_MS: u64 = 300;
 pub const POPUP_EXIT_MS: u64 = 240;
 const POPOVER_GRACE_MS: u64 = 280;
+/// Số tin giữ lại để xem sau khi đã đọc. Chỉ nằm trong RAM.
+pub const MAX_HISTORY: usize = 50;
 
 fn ease_out_quint(t: f32) -> f32 {
     let u = (1.0 - t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -54,6 +57,12 @@ pub struct NotifyItem {
     pub target_hint: String,
     pub win_notif_id: Option<u32>,
     pub is_error: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryEntry {
+    pub item: NotifyItem,
+    pub at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +186,10 @@ pub struct NotifyStore {
     next_id: u64,
     /// Danh sách thông báo chưa đọc, mới nhất ở đầu (`items[0]`).
     pub items: Vec<NotifyItem>,
+    /// Mọi tin đã tới trong phiên này, mới nhất ở đầu, gồm cả tin đã đọc.
+    pub history: VecDeque<HistoryEntry>,
+    /// Không bật popup cho tin mới (toàn màn hình hoặc Không làm phiền).
+    pub quiet: bool,
     pub popup: Option<ActivePopup>,
     pub hovering_app: Option<(String, Instant)>,
     pub open_app: Option<String>,
@@ -285,6 +298,17 @@ impl NotifyStore {
         };
 
         self.items.insert(0, item.clone());
+        // Agent hay gửi lại đúng một trạng thái: chỉ giữ lần mới nhất.
+        if self.history.front().is_some_and(|h| {
+            h.item.app_id == item.app_id && h.item.title == item.title && h.item.body == item.body
+        }) {
+            self.history.pop_front();
+        }
+        self.history.push_front(HistoryEntry {
+            item: item.clone(),
+            at: now,
+        });
+        self.history.truncate(MAX_HISTORY);
 
         // Giới hạn số tin trên mỗi app và tổng số tin (không bao giờ đẩy mất tin đang gõ Reply!)
         let keep_id = if replaced_reply_item {
@@ -337,6 +361,9 @@ impl NotifyStore {
                 return (id, Some(id));
             }
             // Đang gõ Reply cho hội thoại khác -> xếp hàng tin mới vào store, KHÔNG che mất ô Reply hiện tại!
+            return (id, None);
+        }
+        if self.quiet {
             return (id, None);
         }
 
@@ -775,6 +802,36 @@ mod tests {
             win_notif_id: None,
             is_error: false,
         }
+    }
+
+    #[test]
+    fn quiet_mode_keeps_the_message_without_a_popup() {
+        let mut st = NotifyStore::new();
+        let t0 = Instant::now();
+        st.quiet = true;
+        st.push(mk("zalo", "Minh Anh", None), t0, 4500);
+        assert!(st.popup.is_none());
+        assert_eq!(st.items.len(), 1);
+        st.quiet = false;
+        st.push(mk("zalo", "Huy", None), t0, 4500);
+        assert!(st.has_popup(t0));
+    }
+
+    #[test]
+    fn history_outlives_reading_and_skips_repeats() {
+        let mut st = NotifyStore::new();
+        let t0 = Instant::now();
+        st.push(mk("codex", "Xong", Some("a")), t0, 4500);
+        st.push(mk("codex", "Xong", Some("a")), t0, 4500);
+        st.push(mk("zalo", "Huy", None), t0, 4500);
+        st.clear_all();
+        assert!(st.items.is_empty());
+        let titles: Vec<_> = st.history.iter().map(|h| h.item.title.as_str()).collect();
+        assert_eq!(titles, ["Huy", "Xong"]);
+        for i in 0..MAX_HISTORY + 5 {
+            st.push(mk("zalo", &i.to_string(), None), t0, 4500);
+        }
+        assert_eq!(st.history.len(), MAX_HISTORY);
     }
 
     #[test]

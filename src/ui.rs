@@ -2,8 +2,12 @@ use crate::config::AppConfig;
 use crate::i18n::{self, Lang};
 use crate::notify_store::{NotifyInput, NotifyStore, MAX_TASKBAR_DOCK_SLOTS};
 use crate::renderer::{NativeRenderer, Rgba, TextAlign};
+use crate::theme::{self, Theme};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod panels;
+pub use panels::{PanelKind, SidePanel};
 
 pub const CANVAS_W: f32 = 620.0;
 pub const CANVAS_H: f32 = 440.0;
@@ -28,6 +32,16 @@ impl RectF {
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
+
+    /// Nới vùng bấm ra mọi phía, hình vẽ giữ nguyên.
+    fn grow(self, by: f32) -> Self {
+        Self {
+            x: self.x - by,
+            y: self.y - by,
+            w: self.w + by * 2.0,
+            h: self.h + by * 2.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +49,16 @@ pub enum FieldId {
     DocumentQuery,
     QuickCapture,
     NotifyReply,
+}
+
+impl FieldId {
+    /// Ghi chú được dài hơn. Trả lời nhanh và tìm kiếm chỉ cần một câu.
+    fn max_chars(self) -> usize {
+        match self {
+            Self::QuickCapture => 500,
+            Self::DocumentQuery | Self::NotifyReply => 160,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +86,7 @@ enum WidgetAction {
     NotifyStartReply(u64, bool),
     NotifyReplyInputBox,
     NotifySubmitReply(bool),
+    Panel(panels::PanelAction),
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +98,9 @@ struct HitItem {
 #[derive(Debug, PartialEq)]
 pub enum UiEffect {
     SaveConfig,
+    /// Lưu cấu hình và áp dụng những phần nằm ngoài giao diện.
+    ApplySettings,
+    ClosePanel,
     OpenDocument(PathBuf),
     RevealDocument(PathBuf),
     DocumentHelp(bool),
@@ -103,17 +131,6 @@ pub enum UiEffect {
     DismissWinNotifs(Vec<u32>),
 }
 
-struct Palette {
-    control_bg: Rgba,
-    control_hover: Rgba,
-    card_border: Rgba,
-    text_primary: Rgba,
-    text_secondary: Rgba,
-}
-
-const MESSAGE_SIZE: f32 = 13.5;
-const SENDER_WEIGHT: u16 = 600;
-const META_SIZE: f32 = 11.0;
 const DOCK_ZOOM_TIME: Duration = Duration::from_millis(150);
 
 // Thu phóng riêng phần vẽ. Vùng bấm và thời gian chờ mở popover giữ nguyên.
@@ -150,13 +167,14 @@ impl DockZoom {
     }
 }
 
-// Cùng một hệ số cho cỡ dòng, ô thời gian và vùng bấm khi tăng fontScale.
+// Chiều cao dòng đi theo cỡ chữ. Ở `fontScale` mặc định popup vẫn cao 46 / 63,5 / 81 DIP.
 #[derive(Clone, Copy)]
 struct NotifyMetrics {
     title: f32,
     line: f32,
     header: f32,
     popup: f32,
+    popup_title: f32,
     popup_line: f32,
     reply: f32,
     unit: f32,
@@ -169,9 +187,9 @@ impl NotifyMetrics {
             title: 19.0 * unit,
             line: 19.0 * unit,
             header: 24.0 * unit,
-            // Popup gọn có chiều cao riêng, không dùng khoảng dòng của danh sách.
-            popup: 46.0 * s,
-            popup_line: 17.5 * s,
+            popup: 9.5 * s + 36.5 * unit,
+            popup_title: 19.0 * unit,
+            popup_line: 17.5 * unit,
             reply: 18.0 * s + 12.0 * unit,
             unit,
         }
@@ -179,11 +197,147 @@ impl NotifyMetrics {
 
     fn popup_height(self, lines: usize, replying: bool, s: f32) -> f32 {
         if replying {
-            self.popup + 40.0 * s
+            self.popup + 10.0 * s + 30.0 * self.unit
         } else {
             self.popup + lines.clamp(1, 3).saturating_sub(1) as f32 * self.popup_line
         }
     }
+}
+
+/// Font, hệ số phóng và độ nét của khung hình hiện tại.
+#[derive(Clone, Copy)]
+struct Type<'a> {
+    family: &'a str,
+    fs: f32,
+    crisp: bool,
+}
+
+impl Type<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        r: &mut NativeRenderer,
+        text: &str,
+        rect: RectF,
+        size: f32,
+        weight: u16,
+        color: Rgba,
+        align: TextAlign,
+    ) {
+        r.draw_text(
+            text,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            self.family,
+            size * self.fs,
+            weight,
+            color,
+            align,
+            self.crisp,
+        );
+    }
+
+    fn width(&self, r: &mut NativeRenderer, text: &str, size: f32, weight: u16) -> f32 {
+        r.measure_text_width(text, self.family, size * self.fs, weight)
+    }
+
+    /// Độ hạ cần thêm để chữ nhỏ đứng cùng đường chân với chữ `TEXT` trong ô cùng chiều cao.
+    fn drop(&self, size: f32) -> f32 {
+        (theme::TEXT - size) * self.fs * 0.41
+    }
+
+    /// Các đoạn chữ khác màu nối nhau trên một dòng, dừng khi hết chỗ.
+    fn draw_runs(
+        &self,
+        r: &mut NativeRenderer,
+        runs: &[(&str, Rgba, u16)],
+        rect: RectF,
+        size: f32,
+        alpha: f32,
+    ) {
+        let mut left = rect.x;
+        let end = rect.x + rect.w;
+        for (text, color, weight) in runs {
+            let room = end - left;
+            if room < 6.0 {
+                break;
+            }
+            let part = RectF {
+                x: left,
+                w: room,
+                ..rect
+            };
+            self.draw(
+                r,
+                text,
+                part,
+                size,
+                *weight,
+                color.fade(alpha),
+                TextAlign::Left,
+            );
+            left += self.width(r, text, size, *weight);
+        }
+    }
+}
+
+fn caret_blink_on() -> bool {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .div_euclid(500)
+        .is_multiple_of(2)
+}
+
+/// Khoảng thời gian dễ đọc. Dưới một ngày thì nói theo giờ, không ghi "0 ngày trước".
+fn age_text(vi: bool, secs: u64) -> String {
+    let (n, unit_vi, unit_en) = match secs {
+        0..=59 => return if vi { "vừa xong" } else { "just now" }.into(),
+        60..=3_599 => (secs / 60, "phút", "min"),
+        3_600..=86_399 => (secs / 3_600, "giờ", "h"),
+        86_400..=2_591_999 => (secs / 86_400, "ngày", "d"),
+        2_592_000..=31_535_999 => (secs / 2_592_000, "tháng", "mo"),
+        _ => (secs / 31_536_000, "năm", "y"),
+    };
+    if vi {
+        format!("{n} {unit_vi} trước")
+    } else {
+        format!("{n} {unit_en} ago")
+    }
+}
+
+/// Thư mục chứa tệp, viết `~` thay cho thư mục người dùng.
+fn short_folder(path: &std::path::Path) -> String {
+    let dir = path.parent().unwrap_or(path);
+    std::env::var_os("USERPROFILE")
+        .and_then(|home| {
+            dir.strip_prefix(&home)
+                .ok()
+                .map(|p| format!("~\\{}", p.display()))
+        })
+        .unwrap_or_else(|| dir.display().to_string())
+}
+
+/// Phần chữ nhìn thấy trong ô nhập và vị trí con trỏ tính từ mép trái của phần đó.
+fn visible_edit_text(
+    buf: &str,
+    cursor: usize,
+    max_w: f32,
+    mut width: impl FnMut(&str) -> f32,
+) -> (String, f32) {
+    let mut at: Vec<usize> = buf.char_indices().map(|(i, _)| i).collect();
+    at.push(buf.len());
+    let cur = cursor.min(at.len() - 1);
+    let start = if width(buf) <= max_w {
+        0
+    } else {
+        visible_edit_slice_start(cur, |i| width(&buf[at[i]..at[cur]]) <= max_w - 6.0)
+    };
+    let caret = width(&buf[at[start]..at[cur]]);
+    (buf[at[start]..].to_string(), caret)
 }
 
 // Giữ số đo DirectWrite qua các lượt hit-test và thay đổi vị trí taskbar.
@@ -207,6 +361,12 @@ pub struct UiState {
     pub edit_cursor: usize,
     pub edit_select_all: bool,
     pub toast: Option<(ToastKind, Instant)>,
+    pub panel: Option<SidePanel>,
+    pub theme: Theme,
+    /// Có ứng dụng toàn màn hình ở phía trước: tin mới không bật popup.
+    pub fullscreen: bool,
+    /// Chữ đang viết dở khi bảng ghi chú bị đóng. Chỉ nằm trong RAM.
+    note_draft: String,
 
     pub cur_w: f32,
     pub cur_h: f32,
@@ -236,7 +396,6 @@ pub struct UiState {
     pub reply_in_popup: bool,
     reply_app_id: String,
     reply_tag: Option<String>,
-    reply_recipient_label: String,
     retry_drafts: std::collections::HashMap<u64, String>,
     widgets: Vec<HitItem>,
 }
@@ -244,6 +403,7 @@ pub struct UiState {
 impl UiState {
     pub fn new(config: AppConfig) -> Self {
         let mut s = Self {
+            theme: Theme::resolve(&config),
             config,
             documents: None,
             quick_note_open: false,
@@ -253,6 +413,9 @@ impl UiState {
             edit_cursor: 0,
             edit_select_all: false,
             toast: None,
+            panel: None,
+            fullscreen: false,
+            note_draft: String::new(),
             cur_w: 456.0,
             cur_h: 166.0,
             cur_r: 23.0,
@@ -280,12 +443,19 @@ impl UiState {
             reply_in_popup: false,
             reply_app_id: String::new(),
             reply_tag: None,
-            reply_recipient_label: String::new(),
             retry_drafts: Default::default(),
             widgets: Vec::with_capacity(32),
         };
         s.snap_to_target();
         s
+    }
+
+    pub fn refresh_theme(&mut self) {
+        let next = Theme::resolve(&self.config);
+        if next != self.theme {
+            self.theme = next;
+            self.dirty = true;
+        }
     }
 
     pub fn taskbar_revealed(&self) -> bool {
@@ -363,11 +533,6 @@ impl UiState {
         if let Some(it) = self.notify.items.iter().find(|it| it.id == item_id) {
             self.reply_app_id = it.app_id.clone();
             self.reply_tag = it.tag.clone();
-            self.reply_recipient_label = if !it.title.is_empty() && it.title.chars().count() <= 24 {
-                format!("{} · {}", it.app_name, it.title)
-            } else {
-                it.app_name.clone()
-            };
         } else {
             return;
         }
@@ -404,11 +569,15 @@ impl UiState {
 
     pub fn close_notify_reply(&mut self) -> bool {
         let was_in_popup = self.reply_in_popup;
-        let was = self.reply_item_id.take().is_some();
+        let closed = self.reply_item_id.take();
+        let was = closed.is_some();
+        // Đóng giữa chừng vẫn giữ chữ: mở lại Reply trên cùng tin sẽ thấy lại.
+        if let Some(id) = closed.filter(|_| !self.edit_buffer.trim().is_empty()) {
+            self.retry_drafts.insert(id, self.edit_buffer.clone());
+        }
         self.reply_in_popup = false;
         self.reply_app_id.clear();
         self.reply_tag = None;
-        self.reply_recipient_label.clear();
         if self.focused_field == Some(FieldId::NotifyReply) {
             self.focused_field = None;
             self.edit_buffer.clear();
@@ -465,6 +634,8 @@ impl UiState {
             .iter()
             .find(|it| it.id == item_id)
             .cloned();
+        // Chữ đã giao cho luồng gửi. Nếu gửi lỗi, `finish_notify_reply` sẽ trả nháp về.
+        self.edit_buffer.clear();
         self.close_notify_reply();
         if let Some(it) = item {
             vec![
@@ -489,7 +660,7 @@ impl UiState {
             return false;
         }
         if !self.config.notify_hide_with_taskbar {
-            return true;
+            return !self.fullscreen;
         }
         self.taskbar_revealed()
             || self.notify.open_app.is_some()
@@ -497,7 +668,11 @@ impl UiState {
     }
 
     pub fn window_mode(&self) -> WindowMode {
-        if self.documents.is_some() || self.quick_note_open || self.show_toast() {
+        if self.documents.is_some()
+            || self.quick_note_open
+            || self.panel.is_some()
+            || self.show_toast()
+        {
             return WindowMode::TopCenter;
         }
         let now = Instant::now();
@@ -590,6 +765,7 @@ impl UiState {
             return;
         }
         let now = Instant::now();
+        self.notify.quiet = self.fullscreen || self.config.do_not_disturb;
         let active_reply = self
             .reply_item_id
             .map(|id| (id, self.reply_app_id.clone(), self.reply_tag.clone()));
@@ -917,6 +1093,7 @@ impl UiState {
     pub fn show_toast(&self) -> bool {
         self.documents.is_none()
             && !self.quick_note_open
+            && self.panel.is_none()
             && self
                 .toast
                 .as_ref()
@@ -924,7 +1101,10 @@ impl UiState {
     }
 
     pub fn is_interactive(&self) -> bool {
-        self.documents.is_some() || self.quick_note_open || self.reply_item_id.is_some()
+        self.documents.is_some()
+            || self.quick_note_open
+            || self.panel.is_some()
+            || self.reply_item_id.is_some()
     }
 
     pub fn show_toast_hud(&mut self, kind: ToastKind) {
@@ -934,7 +1114,8 @@ impl UiState {
 
     pub fn open_documents(&mut self, query: String) {
         self.close_notify_reply();
-        self.quick_note_open = false;
+        self.close_quick_note();
+        self.close_panel();
         self.focused_field = Some(FieldId::DocumentQuery);
         self.edit_select_all = !query.is_empty();
         self.edit_cursor = query.chars().count();
@@ -950,12 +1131,14 @@ impl UiState {
 
     pub fn open_quick_note(&mut self) {
         self.close_notify_reply();
+        self.close_quick_note();
+        self.close_panel();
         self.documents = None;
         self.quick_note_open = true;
         self.quick_note_error = None;
         self.focused_field = Some(FieldId::QuickCapture);
-        self.edit_buffer.clear();
-        self.edit_cursor = 0;
+        self.edit_buffer = self.note_draft.clone();
+        self.edit_cursor = self.edit_buffer.chars().count();
         self.edit_select_all = false;
         self.widgets.clear();
         self.dirty = true;
@@ -966,7 +1149,8 @@ impl UiState {
         self.quick_note_error = None;
         if self.focused_field == Some(FieldId::QuickCapture) {
             self.focused_field = None;
-            self.edit_buffer.clear();
+            // Bấm Esc hay chuyển sang cửa sổ khác đều không làm mất chữ đang viết.
+            self.note_draft = std::mem::take(&mut self.edit_buffer);
             self.edit_cursor = 0;
             self.edit_select_all = false;
         }
@@ -976,6 +1160,7 @@ impl UiState {
 
     pub fn on_quick_note_saved(&mut self) {
         self.close_quick_note();
+        self.note_draft.clear();
         self.show_toast_hud(ToastKind::NoteSaved);
     }
 
@@ -1084,6 +1269,8 @@ impl UiState {
                 96.0 * s
             };
             (w, h.min(CANVAS_H - 24.0), 22.0 * s)
+        } else if let Some(panel) = self.panel {
+            self.panel_size(panel)
         } else if self.toast.is_some() {
             (
                 (256.0 * s).min(CANVAS_W - 16.0),
@@ -1456,6 +1643,13 @@ impl UiState {
             return effects;
         }
 
+        if self.panel.is_some() {
+            return match clicked {
+                Some(WidgetAction::Panel(action)) => self.on_panel_action(action),
+                _ => Vec::new(),
+            };
+        }
+
         if self.quick_note_open {
             return match clicked {
                 Some(WidgetAction::SubmitQuickNote) => self.submit_quick_note(),
@@ -1578,10 +1772,13 @@ impl UiState {
         if delta == 0 {
             return;
         }
+        let down = if delta < 0 { 1 } else { -1 };
         if self.documents.is_some() {
-            self.move_document(if delta < 0 { 1 } else { -1 });
+            self.move_document(down);
+        } else if self.panel.is_some() {
+            self.move_panel_row(down);
         } else if self.window_mode() == WindowMode::BottomRight && self.notify.open_app.is_some() {
-            self.scroll_popover(if delta < 0 { 1 } else { -1 });
+            self.scroll_popover(down);
         }
     }
 
@@ -1819,7 +2016,7 @@ impl UiState {
         } else {
             self.edit_buffer.chars().count()
         };
-        if cur_chars < 160 {
+        if cur_chars < field.max_chars() {
             if self.edit_select_all {
                 self.edit_buffer.clear();
                 self.edit_cursor = 0;
@@ -1837,9 +2034,9 @@ impl UiState {
     }
 
     pub fn paste_into_focused_field(&mut self, text: &str) {
-        if self.focused_field.is_none() {
+        let Some(field) = self.focused_field else {
             return;
-        }
+        };
         if self.edit_select_all {
             self.edit_buffer.clear();
             self.edit_cursor = 0;
@@ -1852,7 +2049,7 @@ impl UiState {
             if ch.is_control() {
                 continue;
             }
-            if len >= 160 {
+            if len >= field.max_chars() {
                 break;
             }
             let b = self.edit_byte_offset(cur);
@@ -1864,31 +2061,27 @@ impl UiState {
         self.dirty = true;
     }
 
-    fn palette() -> Palette {
-        Palette {
-            control_bg: Rgba::u8(13, 21, 34, 0.96),
-            control_hover: Rgba::u8(48, 57, 72, 0.94),
-            card_border: Rgba::u8(86, 100, 118, 0.64),
-            text_primary: Rgba::u8(244, 247, 251, 1.0),
-            text_secondary: Rgba::u8(183, 199, 218, 1.0),
+    fn type_style<'a>(&self, family: &'a str) -> Type<'a> {
+        Type {
+            family,
+            fs: self.config.font_scale.clamp(0.85, 1.35) * self.config.scale.clamp(0.85, 1.25),
+            crisp: self.config.font_sharpness == "crisp",
         }
     }
 
     pub fn render(&mut self, r: &mut NativeRenderer) {
         self.widgets.clear();
-        let accent = Rgba::from_hex(&self.config.accent_color, 1.0);
-        let crisp = self.config.font_sharpness == "crisp";
         let family = self.config.font_family.clone();
-        let fscale = self.config.font_scale.clamp(0.85, 1.35) * self.config.scale.clamp(0.85, 1.25);
+        let ty = self.type_style(&family);
 
-        r.begin_frame(&self.config.font_sharpness);
+        r.begin_frame(&self.config.font_sharpness, self.theme);
 
         if self.window_mode() == WindowMode::BottomRight {
             self.recompute_notify_layout();
             if self.notify_popover_rect.is_none() && self.notify_popup_rect.is_none() {
                 r.hide_backdrop();
             }
-            self.draw_notify_layer(r, &family, fscale, crisp);
+            self.draw_notify_layer(r, &family, ty.fs, ty.crisp);
             r.end_frame();
             self.dirty = false;
             return;
@@ -1912,11 +2105,13 @@ impl UiState {
         );
 
         if self.documents.is_some() {
-            self.draw_documents(r, rect, accent, &family, fscale, crisp);
+            self.draw_documents(r, rect, ty);
         } else if self.quick_note_open {
-            self.draw_quick_note(r, rect, accent, &family, fscale, crisp);
+            self.draw_quick_note(r, rect, ty);
+        } else if self.panel.is_some() {
+            self.draw_panel(r, rect, ty);
         } else if self.show_toast() {
-            self.draw_toast(r, rect, accent, &family, fscale, crisp);
+            self.draw_toast(r, rect, ty);
         }
 
         r.pop_rect_clip();
@@ -1924,24 +2119,196 @@ impl UiState {
         self.dirty = false;
     }
 
-    fn draw_documents(
+    /// Tiêu đề bên trái và phím `Esc` bên phải, giống nhau ở mọi bảng.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_panel_header(
         &mut self,
         r: &mut NativeRenderer,
-        rect: RectF,
-        accent: Rgba,
-        family: &str,
-        fs: f32,
-        crisp: bool,
+        title: &str,
+        area: RectF,
+        s: f32,
+        ty: Type,
+        alpha: f32,
+        close: WidgetAction,
     ) {
-        let pal = Self::palette();
+        let th = self.theme;
+        let key = RectF {
+            x: area.x + area.w - 36.0 * s,
+            y: area.y,
+            w: 36.0 * s,
+            h: area.h,
+        };
+        ty.draw(
+            r,
+            title,
+            RectF {
+                w: area.w - 48.0 * s,
+                ..area
+            },
+            theme::TEXT,
+            theme::STRONG,
+            th.text.fade(alpha),
+            TextAlign::Left,
+        );
+        let hot = key.contains(self.mouse_x, self.mouse_y);
+        let fill = if hot { th.raised } else { th.field };
+        r.fill_rounded_rect(key.x, key.y, key.w, key.h, 5.0 * s, fill.fade(alpha));
+        r.draw_rounded_rect(
+            key.x,
+            key.y,
+            key.w,
+            key.h,
+            5.0 * s,
+            1.0,
+            th.border.fade(alpha * if th.contrast { 1.0 } else { 0.6 }),
+        );
+        ty.draw(
+            r,
+            "Esc",
+            key,
+            theme::META,
+            theme::STRONG,
+            if hot { th.text } else { th.muted }.fade(alpha),
+            TextAlign::Center,
+        );
+        self.widgets.push(HitItem {
+            rect: key,
+            action: close,
+        });
+    }
+
+    /// Ô nhập một dòng: nền, viền, vùng chọn, chữ gợi ý và con trỏ.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_input(
+        &self,
+        r: &mut NativeRenderer,
+        rect: RectF,
+        s: f32,
+        ty: Type,
+        placeholder: &str,
+        outline: Rgba,
+        alpha: f32,
+        focused: bool,
+    ) {
+        let th = self.theme;
+        let radius = 8.0 * s;
+        r.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, radius, th.field.fade(alpha));
+        r.draw_rounded_rect(
+            rect.x + 0.5,
+            rect.y + 0.5,
+            (rect.w - 1.0).max(1.0),
+            (rect.h - 1.0).max(1.0),
+            radius - 0.5,
+            1.2,
+            outline.fade(alpha),
+        );
+        let text = RectF {
+            x: rect.x + 10.0 * s,
+            w: (rect.w - 20.0 * s).max(20.0),
+            ..rect
+        };
+        let (visible, caret_x) =
+            visible_edit_text(&self.edit_buffer, self.edit_cursor, text.w, |t| {
+                ty.width(r, t, theme::TEXT, theme::REGULAR)
+            });
+        if self.edit_select_all && !visible.is_empty() {
+            let w = ty
+                .width(r, &visible, theme::TEXT, theme::REGULAR)
+                .min(text.w);
+            r.fill_rounded_rect(
+                text.x - 3.0 * s,
+                rect.y + 5.0 * s,
+                w + 6.0 * s,
+                rect.h - 10.0 * s,
+                4.0 * s,
+                th.accent.fade(0.30 * alpha),
+            );
+        }
+        if visible.is_empty() {
+            ty.draw(
+                r,
+                placeholder,
+                text,
+                theme::TEXT,
+                theme::REGULAR,
+                th.faint.fade(alpha),
+                TextAlign::Left,
+            );
+        } else {
+            ty.draw(
+                r,
+                &visible,
+                text,
+                theme::TEXT,
+                theme::REGULAR,
+                th.text.fade(alpha),
+                TextAlign::Left,
+            );
+        }
+        // Con trỏ là một nét vẽ riêng nên chữ không xê dịch khi nó nhấp nháy.
+        if focused && !self.edit_select_all && caret_blink_on() {
+            let x = r.snap(text.x + caret_x);
+            let h = (theme::TEXT * ty.fs * 1.25).min(rect.h - 6.0 * s);
+            r.fill_rounded_rect(
+                x,
+                rect.y + (rect.h - h) * 0.5,
+                1.5,
+                h,
+                0.7,
+                th.accent.fade(alpha),
+            );
+        }
+    }
+
+    fn draw_button(
+        &self,
+        r: &mut NativeRenderer,
+        rect: RectF,
+        s: f32,
+        ty: Type,
+        label: &str,
+        primary: bool,
+    ) {
+        let th = self.theme;
+        let hot = rect.contains(self.mouse_x, self.mouse_y);
+        let fill = match (primary, hot) {
+            (true, false) => th.accent,
+            (true, true) => theme::mix(th.accent, th.text, 0.18),
+            (false, false) => th.raised,
+            (false, true) => theme::mix(th.raised, th.text, 0.14),
+        };
+        r.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, 7.0 * s, fill);
+        if th.contrast || !primary {
+            let line = th.border.fade(if th.contrast { 1.0 } else { 0.55 });
+            r.draw_rounded_rect(rect.x, rect.y, rect.w, rect.h, 7.0 * s, 1.0, line);
+        }
+        ty.draw(
+            r,
+            label,
+            rect,
+            theme::META,
+            theme::STRONG,
+            if primary {
+                theme::on_color(fill)
+            } else {
+                th.text
+            },
+            TextAlign::Center,
+        );
+    }
+
+    fn draw_documents(&mut self, r: &mut NativeRenderer, rect: RectF, ty: Type) {
+        let th = self.theme;
         let vi = Lang::from_code(&self.config.language) == Lang::Vi;
         let s = self.config.scale.clamp(0.85, 1.25);
         let x = rect.x + 14.0 * s;
         let w = (rect.w - 28.0 * s).max(0.0);
         let y = rect.y + 9.0 * s;
-        let p = self.documents.as_mut().unwrap();
+        let Some(mut p) = self.documents.take() else {
+            return;
+        };
         let elapsed = p.opened.map_or(1.0, |t| t.elapsed().as_secs_f32());
-        // Hiện ô nhập liệu NGAY khung hình đầu tiên (không chờ 60ms đen trống gây cảm giác trễ!)
+        // Hiện ô nhập ngay khung hình đầu tiên để không có cảm giác trễ.
         let fade = if p.reduced {
             1.0
         } else {
@@ -1958,98 +2325,43 @@ impl UiState {
             (true, false) => "Tìm tài liệu",
             (false, false) => "Find documents",
         };
-        r.draw_text(
+        self.draw_panel_header(
+            r,
             title,
-            x,
-            y,
-            w - 42.0 * s,
-            20.0 * s,
-            family,
-            13.5 * fs,
-            700,
-            pal.text_primary.with_alpha(fade),
-            TextAlign::Left,
-            crisp,
+            RectF {
+                x,
+                y,
+                w,
+                h: 19.0 * s,
+            },
+            s,
+            ty,
+            fade,
+            WidgetAction::CloseDocuments,
         );
-        let close = RectF {
-            x: x + w - 40.0 * s,
-            y,
-            w: 40.0 * s,
-            h: 20.0 * s,
-        };
-        r.draw_text(
-            "Esc ×",
-            close.x,
-            y,
-            close.w,
-            close.h,
-            family,
-            11.0 * fs,
-            500,
-            pal.text_secondary.with_alpha(fade),
-            TextAlign::Center,
-            crisp,
-        );
-        self.widgets.push(HitItem {
-            rect: close,
-            action: WidgetAction::CloseDocuments,
-        });
 
         let iy = y + 24.0 * s;
-        r.fill_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, pal.control_bg.with_alpha(fade));
-        r.draw_rounded_rect(x, iy, w, 29.0 * s, 8.0 * s, 1.0, accent.with_alpha(fade));
-        let caret = !p.browsing
-            && !self.edit_select_all
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .div_euclid(500)
-                .is_multiple_of(2);
-        let placeholder = if vi {
-            "Nhập tên hoặc nội dung tài liệu…"
-        } else {
-            "Search names or contents…"
-        };
-        let input = format_visible_edit_text(
-            &self.edit_buffer,
-            self.edit_cursor,
+        self.draw_input(
             r,
-            placeholder,
-            caret,
-            (w - 16.0).max(40.0),
-            family,
-            13.5 * fs,
-            500,
-        );
-        if self.edit_select_all {
-            let width = (r.measure_text_width(&input, family, 13.5 * fs, 500) + 8.0)
-                .min(w - 8.0)
-                .max(0.0);
-            r.fill_rounded_rect(
-                x + 4.0,
-                iy + 3.0,
-                width,
-                23.0 * s,
-                4.0,
-                accent.with_alpha(0.25),
-            );
-        }
-        r.draw_text(
-            &input,
-            x + 8.0,
-            iy,
-            w - 16.0,
-            29.0 * s,
-            family,
-            13.5 * fs,
-            500,
-            pal.text_primary.with_alpha(fade),
-            TextAlign::Left,
-            crisp,
+            RectF {
+                x,
+                y: iy,
+                w,
+                h: 29.0 * s,
+            },
+            s,
+            ty,
+            if vi {
+                "Nhập tên hoặc nội dung tài liệu…"
+            } else {
+                "Search names or contents…"
+            },
+            th.accent,
+            fade,
+            !p.browsing,
         );
 
-        let fy = iy + 32.0 * s;
+        let fy = iy + 33.0 * s;
         for (i, label) in [
             if vi { "Tất cả" } else { "All" },
             "PDF",
@@ -2061,36 +2373,46 @@ impl UiState {
         .iter()
         .enumerate()
         {
+            let gap = 4.0 * s;
+            let cw = (w - gap * 5.0) / 6.0;
             let chip = RectF {
-                x: x + i as f32 * w / 6.0,
+                x: x + i as f32 * (cw + gap),
                 y: fy,
-                w: w / 6.0 - 3.0,
+                w: cw,
                 h: 19.0 * s,
             };
-            r.fill_rounded_rect(
-                chip.x,
-                fy,
-                chip.w,
-                chip.h,
-                5.0 * s,
-                if p.filter == crate::documents::FILTERS[i].0 {
-                    accent.with_alpha(0.32)
-                } else {
-                    pal.control_bg
-                },
-            );
-            r.draw_text(
+            let on = p.filter == crate::documents::FILTERS[i].0;
+            let hot = chip.contains(self.mouse_x, self.mouse_y);
+            if on || hot {
+                let fill = if on { th.selected() } else { th.raised };
+                r.fill_rounded_rect(
+                    chip.x,
+                    fy,
+                    chip.w,
+                    chip.h,
+                    chip.h * 0.5,
+                    fill.with_alpha(fade),
+                );
+            }
+            if on {
+                r.draw_rounded_rect(
+                    chip.x,
+                    fy,
+                    chip.w,
+                    chip.h,
+                    chip.h * 0.5,
+                    1.0,
+                    th.accent.fade(0.7 * fade),
+                );
+            }
+            ty.draw(
+                r,
                 label,
-                chip.x,
-                fy,
-                chip.w,
-                chip.h,
-                family,
-                11.0 * fs,
-                600,
-                pal.text_primary.with_alpha(fade),
+                chip,
+                theme::META,
+                theme::STRONG,
+                if on || hot { th.text } else { th.muted }.fade(fade),
                 TextAlign::Center,
-                crisp,
             );
             self.widgets.push(HitItem {
                 rect: chip,
@@ -2099,7 +2421,7 @@ impl UiState {
         }
 
         let has_extra = p.preview.is_some() || !p.error.is_empty();
-        let max_hits: usize = if has_extra && s * fs > 1.25 { 3 } else { 4 };
+        let max_hits: usize = if has_extra && s * ty.fs > 1.25 { 3 } else { 4 };
         let mut base_y = fy + 22.0 * s;
         for (i, hit) in p
             .hits
@@ -2125,131 +2447,168 @@ impl UiState {
                 w,
                 h: 48.0 * s,
             };
-            if i == p.selected || row.contains(self.mouse_x, self.mouse_y) {
-                let row_bg = if p.opening.as_ref() == Some(&hit.path) {
-                    accent.with_alpha(alpha * 0.45)
-                } else if i == p.selected {
-                    // Nền chọn #203B51 rõ nét, đảm bảo tương phản >= 6.19:1 với nhãn PDF #FFA5A5
-                    Rgba::u8(32, 59, 81, 0.92 * alpha)
-                } else {
-                    accent.with_alpha(alpha * 0.09)
-                };
-                r.fill_rounded_rect(x, ry, w, row.h, 7.0 * s, row_bg);
-            }
-            let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
-            let parent = hit
-                .path
-                .parent()
-                .and_then(|p| p.file_name())
-                .unwrap_or_default()
-                .to_string_lossy();
-            let days = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .saturating_sub(hit.modified)
-                / 86400;
-            let age_txt = if hit.modified == 0 {
-                String::new()
-            } else if vi {
-                format!("{days} ngày trước")
+            let hovered = row.contains(self.mouse_x, self.mouse_y);
+            let row_bg = if p.opening.as_ref() == Some(&hit.path) {
+                Some(theme::mix(th.surface, th.accent, 0.34).with_alpha(alpha))
+            } else if i == p.selected {
+                Some(th.selected().with_alpha(alpha))
+            } else if hovered {
+                Some(th.hover().fade(alpha))
             } else {
-                format!("{days}d ago")
+                None
             };
+            if let Some(bg) = row_bg {
+                r.fill_rounded_rect(x, ry, w, row.h, 8.0 * s, bg);
+                if th.contrast {
+                    r.draw_rounded_rect(x, ry, w, row.h, 8.0 * s, 1.5, th.accent);
+                }
+            }
+            // Khi danh sách đang chờ kết quả mới, làm mờ kết quả cũ.
+            let ink = alpha * if p.stale { 0.5 } else { 1.0 };
+
             let ext = hit
                 .path
                 .extension()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_ascii_uppercase();
-            let badge = match ext.as_str() {
-                "PDF" => Rgba::u8(255, 165, 165, 0.96),
-                "XLSX" | "XLS" => Rgba::u8(110, 214, 152, 0.94),
-                "PPTX" | "PPT" => Rgba::u8(248, 178, 118, 0.94),
-                _ => accent,
+            let kind = match ext.as_str() {
+                "PDF" => Rgba::u8(255, 122, 122, 1.0),
+                "XLSX" | "XLS" | "CSV" | "ODS" => Rgba::u8(80, 200, 130, 1.0),
+                "PPTX" | "PPT" | "ODP" => Rgba::u8(245, 156, 84, 1.0),
+                "JPG" | "JPEG" | "PNG" | "GIF" | "WEBP" | "BMP" => Rgba::u8(190, 150, 250, 1.0),
+                _ => Rgba::u8(94, 170, 250, 1.0),
             };
-            r.draw_text(
-                &ext,
-                x,
-                ry,
-                38.0 * s,
-                row.h,
-                family,
-                11.0 * fs,
-                700,
-                badge,
-                TextAlign::Center,
-                crisp,
-            );
-            let tx = x + 40.0 * s;
-            let tw = w - 48.0 * s;
-            let (a, b) = crate::documents::highlight(&name, &p.query).unwrap_or((0, 0));
-            let details = format!("   ·   {parent}   {age_txt}");
-            let mut left = tx;
-            for (part, color, weight) in [
-                (&name[..a], pal.text_primary, 600),
-                (&name[a..b], accent, 700),
-                (&name[b..], pal.text_primary, 600),
-                (details.as_str(), pal.text_secondary, 400),
-            ] {
-                if left >= tx + tw {
-                    break;
-                }
-                r.draw_text(
-                    part,
-                    left,
-                    ry,
-                    tx + tw - left,
-                    23.0 * s,
-                    family,
-                    13.5 * fs,
-                    weight,
-                    color.with_alpha(alpha * if p.stale { 0.5 } else { 1.0 }),
-                    TextAlign::Left,
-                    crisp,
+            let tile = RectF {
+                x: x + 6.0 * s,
+                y: ry + 13.0 * s,
+                w: 38.0 * s,
+                h: 22.0 * s,
+            };
+            if !th.contrast {
+                r.fill_rounded_rect(
+                    tile.x,
+                    tile.y,
+                    tile.w,
+                    tile.h,
+                    6.0 * s,
+                    kind.with_alpha(0.16 * ink),
                 );
-                left += r.measure_text_width(part, family, 13.5 * fs, weight);
             }
+            ty.draw(
+                r,
+                &ext,
+                tile,
+                theme::META.min(theme::META / ty.fs * 1.15 * s),
+                theme::STRONG,
+                th.tinted_text(kind).fade(ink),
+                TextAlign::Center,
+            );
+
+            let tx = x + 52.0 * s;
+            let actions = hovered && !p.stale;
+            // Nút thao tác có chỗ riêng, chữ tự thu ngắn thay vì bị đè.
+            let btn_w = 48.0 * s;
+            let right = x + w
+                - if actions {
+                    3.0 * (btn_w + 4.0 * s)
+                } else {
+                    0.0
+                }
+                - 8.0 * s;
+            let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
+            let folder = hit
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .unwrap_or_default()
+                .to_string_lossy();
+            let mut meta = folder.to_string();
+            if hit.modified != 0 {
+                let secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+                    .saturating_sub(hit.modified);
+                meta = format!("{meta}  ·  {}", age_text(vi, secs));
+            }
+            let mut name_right = right;
+            if !actions {
+                let mw = ty
+                    .width(r, &meta, theme::META, theme::REGULAR)
+                    .min((right - tx) * 0.42);
+                name_right = right - mw - 10.0 * s;
+                ty.draw(
+                    r,
+                    &meta,
+                    RectF {
+                        x: right - mw,
+                        y: ry + 4.0 * s + ty.drop(theme::META),
+                        w: mw + 1.0,
+                        h: 21.0 * s,
+                    },
+                    theme::META,
+                    theme::REGULAR,
+                    th.muted.fade(ink),
+                    TextAlign::Left,
+                );
+            }
+            let (a, b) = crate::documents::highlight(&name, &p.query).unwrap_or((0, 0));
+            ty.draw_runs(
+                r,
+                &[
+                    (&name[..a], th.text, theme::STRONG),
+                    (&name[a..b], th.accent, theme::STRONG),
+                    (&name[b..], th.text, theme::STRONG),
+                ],
+                RectF {
+                    x: tx,
+                    y: ry + 4.0 * s,
+                    w: name_right - tx,
+                    h: 21.0 * s,
+                },
+                theme::TEXT,
+                ink,
+            );
+
             let line = hit
                 .snippet
                 .as_deref()
                 .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
-                .unwrap_or_else(|| hit.path.display().to_string());
+                .unwrap_or_else(|| short_folder(&hit.path));
             let (start, end) = crate::documents::highlight(&line, &p.query).unwrap_or((0, 0));
-            let prefix_at = line[..start]
+            let mut from = line[..start]
                 .char_indices()
                 .rev()
                 .nth(24)
                 .map_or(0, |(i, _)| i);
-            let mut left = tx;
-            for (text, color, weight) in [
-                (&line[prefix_at..start], pal.text_secondary, 400),
-                (&line[start..end], accent, 650),
-                (&line[end..], pal.text_secondary, 400),
-            ] {
-                if left >= tx + tw {
-                    break;
-                }
-                r.draw_text(
-                    text,
-                    left,
-                    ry + 22.0 * s,
-                    tx + tw - left,
-                    21.0 * s,
-                    family,
-                    12.0 * fs,
-                    weight,
-                    color.with_alpha(alpha * if p.stale { 0.5 } else { 1.0 }),
-                    TextAlign::Left,
-                    crisp,
-                );
-                left += r.measure_text_width(text, family, 12.0 * fs, weight);
+            if from > 0 {
+                // Bắt đầu ở đầu một từ, không cắt giữa chữ.
+                from += line[from..start].find(' ').map_or(0, |i| i + 1);
             }
+            let lead = if from > 0 { "… " } else { "" };
+            ty.draw_runs(
+                r,
+                &[
+                    (lead, th.muted, theme::REGULAR),
+                    (&line[from..start], th.muted, theme::REGULAR),
+                    (&line[start..end], th.accent, theme::STRONG),
+                    (&line[end..], th.muted, theme::REGULAR),
+                ],
+                RectF {
+                    x: tx,
+                    y: ry + 25.0 * s,
+                    w: right - tx,
+                    h: 19.0 * s,
+                },
+                theme::SMALL,
+                ink,
+            );
             self.widgets.push(HitItem {
                 rect: row,
                 action: WidgetAction::OpenDocument(i),
             });
-            if !p.stale && row.contains(self.mouse_x, self.mouse_y) {
+            if actions {
                 for (n, (label, action)) in [
                     (
                         if vi { "Mở" } else { "Open" },
@@ -2268,77 +2627,110 @@ impl UiState {
                 .enumerate()
                 {
                     let b = RectF {
-                        x: x + w - (3 - n) as f32 * 47.0 * s,
-                        y: ry,
-                        w: 46.0 * s,
-                        h: 22.0 * s,
+                        x: right + 4.0 * s + n as f32 * (btn_w + 4.0 * s),
+                        y: ry + 11.0 * s,
+                        w: btn_w,
+                        h: 26.0 * s,
                     };
-                    r.fill_rounded_rect(b.x, b.y, b.w, b.h, 4.0 * s, pal.control_bg);
-                    r.draw_text(
-                        label,
-                        b.x,
-                        b.y,
-                        b.w,
-                        b.h,
-                        family,
-                        10.0 * fs,
-                        600,
-                        pal.text_primary,
-                        TextAlign::Center,
-                        crisp,
-                    );
+                    let fit = Type {
+                        fs: ty.fs.min(s),
+                        ..ty
+                    };
+                    self.draw_button(r, b, s, fit, label, false);
                     self.widgets.push(HitItem { rect: b, action });
                 }
             }
             base_y += 50.0 * s;
         }
 
-        let mut ry = base_y;
-        let status = if !p.error.is_empty() {
-            p.error.as_str()
-        } else if p.pending {
-            if vi {
-                "Đang tìm…"
-            } else {
-                "Searching…"
-            }
-        } else if !p.query.is_empty() && p.hits.is_empty() {
-            if vi {
-                "Không tìm thấy tài liệu"
-            } else {
-                "No documents found"
-            }
-        } else {
-            ""
-        };
         let hint_y = rect.y + rect.h - 24.0 * s;
-        let preview_line_h = (16.0 * fs.max(s)).max(16.0 * s);
-        let max_preview_bottom = if p.hits.is_empty() {
+        let line_h = r.snap(16.5 * ty.fs.max(s));
+        if p.hits.is_empty() && p.error.is_empty() && (p.pending || !p.query.is_empty()) {
+            // Trạng thái trống: canh giữa phần còn lại, kèm gợi ý làm gì tiếp.
+            let (head, tip) = match (p.pending, vi) {
+                (true, true) => ("Đang tìm…", ""),
+                (true, false) => ("Searching…", ""),
+                (false, true) => (
+                    "Không tìm thấy tài liệu",
+                    "Thử từ ngắn hơn, hoặc chọn Tất cả",
+                ),
+                (false, false) => ("No documents found", "Try a shorter word, or choose All"),
+            };
+            let mid = (base_y + rect.y + rect.h) * 0.5;
+            let area = |y: f32| RectF { x, y, w, h: line_h };
+            ty.draw(
+                r,
+                head,
+                area(
+                    mid - if tip.is_empty() {
+                        line_h * 0.5
+                    } else {
+                        line_h + 2.0
+                    },
+                ),
+                theme::TEXT,
+                theme::STRONG,
+                th.text,
+                TextAlign::Center,
+            );
+            ty.draw(
+                r,
+                tip,
+                area(mid + 2.0),
+                theme::SMALL,
+                theme::REGULAR,
+                th.muted,
+                TextAlign::Center,
+            );
+        }
+        let mut ry = base_y + 2.0 * s;
+        let bottom = if p.hits.is_empty() {
             rect.y + rect.h - 8.0 * s
         } else {
             hint_y - 4.0 * s
         };
-        let preview = p.preview.as_deref().unwrap_or("");
-        let body = if !status.is_empty() { status } else { preview };
+        let (body, color) = if !p.error.is_empty() {
+            (p.error.as_str(), th.error)
+        } else if p.pending && !p.hits.is_empty() && p.preview.is_some() {
+            (
+                if vi {
+                    "Đang mở xem trước…"
+                } else {
+                    "Loading preview…"
+                },
+                th.muted,
+            )
+        } else {
+            (p.preview.as_deref().unwrap_or(""), th.muted)
+        };
         if !body.is_empty() {
-            for line in wrap_lines(r, body, w - 12.0 * s, family, 12.0 * fs, 400, 3) {
-                if ry + preview_line_h > max_preview_bottom {
+            for line in wrap_lines(
+                r,
+                body,
+                w - 12.0 * s,
+                ty.family,
+                theme::SMALL * ty.fs,
+                theme::REGULAR,
+                3,
+            ) {
+                if ry + line_h > bottom {
                     break;
                 }
-                r.draw_text(
+                ty.draw(
+                    r,
                     &line,
-                    x + 6.0 * s,
-                    ry,
-                    w - 12.0 * s,
-                    preview_line_h,
-                    family,
-                    12.0 * fs,
-                    400,
-                    pal.text_secondary,
+                    RectF {
+                        x: x + 6.0 * s,
+                        y: ry,
+                        w: w - 12.0 * s,
+                        h: line_h,
+                    },
+                    theme::SMALL,
+                    theme::REGULAR,
+                    color,
                     TextAlign::Left,
-                    crisp,
                 );
-                ry += preview_line_h;
+                ry += line_h;
             }
         }
         if let Some(install) = p.help {
@@ -2349,331 +2741,196 @@ impl UiState {
                 (false, false) => "Open Kensaku",
             };
             let b = RectF {
-                x,
-                y: ry,
+                x: x + 6.0 * s,
+                y: ry + 4.0 * s,
                 w: 110.0 * s,
-                h: 22.0 * s,
+                h: 24.0 * s,
             };
-            r.fill_rounded_rect(b.x, b.y, b.w, b.h, 5.0 * s, pal.control_bg);
-            r.draw_text(
-                label,
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                family,
-                11.0 * fs,
-                650,
-                accent,
-                TextAlign::Center,
-                crisp,
-            );
+            self.draw_button(r, b, s, ty, label, true);
             self.widgets.push(HitItem {
                 rect: b,
                 action: WidgetAction::DocumentHelp(install),
             });
         }
         if !p.hits.is_empty() {
-            let hint = if vi {
-                "↑↓ Chọn    Enter Mở    Space Xem khi đã chọn"
-            } else {
-                "↑↓ Select    Enter Open    Space Preview selection"
-            };
-            r.draw_text(
-                hint,
-                x,
-                rect.y + rect.h - 25.0 * s,
-                w,
-                18.0 * s,
-                family,
-                11.0 * fs,
-                500,
-                pal.text_secondary,
+            ty.draw(
+                r,
+                if vi {
+                    "↑↓ chọn  ·  Enter mở  ·  Space xem trước  ·  Ctrl+Enter mở thư mục"
+                } else {
+                    "↑↓ select  ·  Enter open  ·  Space preview  ·  Ctrl+Enter folder"
+                },
+                RectF {
+                    x,
+                    y: hint_y,
+                    w,
+                    h: 18.0 * s,
+                },
+                theme::META,
+                theme::REGULAR,
+                th.faint,
                 TextAlign::Center,
-                crisp,
             );
         }
+        self.documents = Some(p);
     }
 
-    fn draw_quick_note(
-        &mut self,
-        r: &mut NativeRenderer,
-        rect: RectF,
-        accent: Rgba,
-        family: &str,
-        fs: f32,
-        crisp: bool,
-    ) {
-        let pal = Self::palette();
+    fn draw_quick_note(&mut self, r: &mut NativeRenderer, rect: RectF, ty: Type) {
+        let th = self.theme;
         let tr = i18n::tr(Lang::from_code(&self.config.language));
         let s = self.config.scale.clamp(0.85, 1.25);
         let x = rect.x + 14.0 * s;
         let w = (rect.w - 28.0 * s).max(0.0);
         let y = rect.y + 10.0 * s;
-
-        r.draw_text(
+        self.draw_panel_header(
+            r,
             tr.quick_note_title,
-            x,
-            y,
-            w - 42.0 * s,
-            20.0 * s,
-            family,
-            13.5 * fs,
-            700,
-            pal.text_primary,
-            TextAlign::Left,
-            crisp,
+            RectF {
+                x,
+                y,
+                w,
+                h: 19.0 * s,
+            },
+            s,
+            ty,
+            1.0,
+            WidgetAction::CloseQuickNote,
         );
-        let close = RectF {
-            x: x + w - 40.0 * s,
-            y,
-            w: 40.0 * s,
-            h: 20.0 * s,
-        };
-        r.draw_text(
-            "Esc ×",
-            close.x,
-            y,
-            close.w,
-            close.h,
-            family,
-            11.0 * fs,
-            500,
-            pal.text_secondary,
-            TextAlign::Center,
-            crisp,
-        );
-        self.widgets.push(HitItem {
-            rect: close,
-            action: WidgetAction::CloseQuickNote,
-        });
 
-        let iy = y + 28.0 * s;
+        let gap = 6.0 * s;
+        let h = 32.0 * s;
+        let iy = y + 26.0 * s;
         let save_w = 52.0 * s;
         let open_w = 60.0 * s;
-        let gap = 6.0 * s;
-        let inp_w = (w - save_w - open_w - gap * 2.0).max(80.0);
-        let inp_h = 34.0 * s;
-
-        r.fill_rounded_rect(x, iy, inp_w, inp_h, 9.0 * s, pal.control_bg);
-        r.draw_rounded_rect(x, iy, inp_w, inp_h, 9.0 * s, 1.2, accent);
-
-        let caret = !self.edit_select_all
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .div_euclid(500)
-                .is_multiple_of(2);
-        let show_txt = format_visible_edit_text(
-            &self.edit_buffer,
-            self.edit_cursor,
+        let inp = RectF {
+            x,
+            y: iy,
+            w: (w - save_w - open_w - gap * 2.0).max(80.0),
+            h,
+        };
+        self.draw_input(
             r,
+            inp,
+            s,
+            ty,
             tr.quick_note_placeholder,
-            caret,
-            (inp_w - 16.0).max(40.0),
-            family,
-            13.5 * fs,
-            500,
+            th.accent,
+            1.0,
+            true,
         );
-        if self.edit_select_all && !self.edit_buffer.is_empty() {
-            let tw = (r.measure_text_width(&self.edit_buffer, family, 13.5 * fs, 500) + 8.0)
-                .min(inp_w - 8.0)
-                .max(0.0);
-            r.fill_rounded_rect(
-                x + 6.0,
-                iy + 4.0,
-                tw,
-                inp_h - 8.0,
-                4.0,
-                accent.with_alpha(0.28),
-            );
-        }
-        r.draw_text(
-            &show_txt,
-            x + 10.0,
-            iy,
-            inp_w - 16.0,
-            inp_h,
-            family,
-            13.5 * fs,
-            500,
-            if self.edit_buffer.is_empty() {
-                pal.text_secondary
-            } else {
-                pal.text_primary
-            },
-            TextAlign::Left,
-            crisp,
-        );
-
-        let save_rect = RectF {
-            x: x + inp_w + gap,
+        let save = RectF {
+            x: inp.x + inp.w + gap,
             y: iy,
             w: save_w,
-            h: inp_h,
+            h,
         };
-        let save_hov = save_rect.contains(self.mouse_x, self.mouse_y);
-        r.fill_rounded_rect(
-            save_rect.x,
-            save_rect.y,
-            save_rect.w,
-            save_rect.h,
-            9.0 * s,
-            accent.with_alpha(if save_hov { 0.34 } else { 0.22 }),
-        );
-        r.draw_rounded_rect(
-            save_rect.x,
-            save_rect.y,
-            save_rect.w,
-            save_rect.h,
-            9.0 * s,
-            1.0,
-            accent.with_alpha(0.65),
-        );
-        r.draw_text(
-            tr.quick_save_btn,
-            save_rect.x,
-            save_rect.y,
-            save_rect.w,
-            save_rect.h,
-            family,
-            11.2 * fs,
-            700,
-            accent,
-            TextAlign::Center,
-            crisp,
-        );
+        let open = RectF {
+            x: save.x + save_w + gap,
+            w: open_w,
+            ..save
+        };
+        self.draw_button(r, save, s, ty, tr.quick_save_btn, true);
+        self.draw_button(r, open, s, ty, tr.quick_open_btn, false);
         self.widgets.push(HitItem {
-            rect: save_rect,
+            rect: save,
             action: WidgetAction::SubmitQuickNote,
         });
-
-        let open_rect = RectF {
-            x: save_rect.x + save_w + gap,
-            y: iy,
-            w: open_w,
-            h: inp_h,
-        };
-        let open_hov = open_rect.contains(self.mouse_x, self.mouse_y);
-        r.fill_rounded_rect(
-            open_rect.x,
-            open_rect.y,
-            open_rect.w,
-            open_rect.h,
-            9.0 * s,
-            if open_hov {
-                pal.control_hover
-            } else {
-                pal.control_bg
-            },
-        );
-        r.draw_rounded_rect(
-            open_rect.x,
-            open_rect.y,
-            open_rect.w,
-            open_rect.h,
-            9.0 * s,
-            1.0,
-            pal.card_border,
-        );
-        r.draw_text(
-            tr.quick_open_btn,
-            open_rect.x,
-            open_rect.y,
-            open_rect.w,
-            open_rect.h,
-            family,
-            11.0 * fs,
-            600,
-            pal.text_primary,
-            TextAlign::Center,
-            crisp,
-        );
         self.widgets.push(HitItem {
-            rect: open_rect,
+            rect: open,
             action: WidgetAction::OpenNotesFile,
         });
 
+        let foot = RectF {
+            x,
+            y: iy + h + 5.0 * s,
+            w,
+            h: 16.0 * s,
+        };
         if let Some(ref err) = self.quick_note_error {
-            let vi = Lang::from_code(&self.config.language) == Lang::Vi;
-            let msg = if vi {
-                format!("Không lưu được ghi chú ({err}) — chữ vẫn được giữ nguyên")
+            let msg = if Lang::from_code(&self.config.language) == Lang::Vi {
+                format!("Không lưu được, chữ vẫn còn. {err}")
             } else {
-                format!("Failed to save note ({err}) — draft kept")
+                format!("Could not save, your text is kept. {err}")
             };
-            r.draw_text(
+            ty.draw(
+                r,
                 &msg,
-                x,
-                iy + inp_h + 6.0 * s,
-                w,
-                16.0 * s,
-                family,
-                11.0 * fs,
-                500,
-                Rgba::u8(244, 152, 152, 0.96),
+                foot,
+                theme::META,
+                theme::STRONG,
+                th.error,
                 TextAlign::Left,
-                crisp,
+            );
+            return;
+        }
+        ty.draw(
+            r,
+            tr.quick_note_hint,
+            foot,
+            theme::META,
+            theme::REGULAR,
+            th.faint,
+            TextAlign::Left,
+        );
+        // Chỉ đếm khi sắp chạm giới hạn, để không làm rối.
+        let len = self.edit_buffer.chars().count();
+        let max = FieldId::QuickCapture.max_chars();
+        if len + 100 >= max {
+            let count = format!("{len}/{max}");
+            let cw = ty.width(r, &count, theme::META, theme::STRONG);
+            ty.draw(
+                r,
+                &count,
+                RectF {
+                    x: x + w - cw,
+                    w: cw + 1.0,
+                    ..foot
+                },
+                theme::META,
+                theme::STRONG,
+                if len >= max { th.error } else { th.muted },
+                TextAlign::Left,
             );
         }
     }
 
-    fn draw_toast(
-        &self,
-        r: &mut NativeRenderer,
-        rect: RectF,
-        _accent: Rgba,
-        family: &str,
-        fs: f32,
-        crisp: bool,
-    ) {
+    fn draw_toast(&self, r: &mut NativeRenderer, rect: RectF, ty: Type) {
         let Some((kind, _)) = &self.toast else {
             return;
         };
+        let th = self.theme;
         let tr = i18n::tr(Lang::from_code(&self.config.language));
-        let mid_y = rect.y + rect.h * 0.5;
-        let icon_x = rect.x + 22.0;
-
-        let (col, msg) = match kind {
-            ToastKind::NoteSaved => (Rgba::u8(87, 171, 90, 0.98), tr.note_saved_hud.to_string()),
-            ToastKind::PathCopied => (Rgba::u8(87, 171, 90, 0.98), tr.path_copied_hud.to_string()),
+        let msg = match kind {
+            ToastKind::NoteSaved => tr.note_saved_hud,
+            ToastKind::PathCopied => tr.path_copied_hud,
         };
-
-        r.fill_circle(icon_x, mid_y, 8.5, col.with_alpha(0.24));
-        r.draw_line(
-            icon_x - 3.6,
-            mid_y + 0.2,
-            icon_x - 0.8,
-            mid_y + 3.0,
-            1.7,
-            col,
-        );
-        r.draw_line(
-            icon_x - 0.8,
-            mid_y + 3.0,
-            icon_x + 4.0,
-            mid_y - 2.6,
-            1.7,
-            col,
-        );
-
-        r.draw_text(
-            &msg,
-            rect.x + 38.0,
-            rect.y,
-            (rect.w - 52.0).max(80.0),
-            rect.h,
-            family,
-            11.8 * fs,
-            700,
-            Rgba::u8(205, 217, 229, 0.98),
+        // Icon và chữ là một nhóm, canh giữa viên thuốc.
+        let tw = ty
+            .width(r, msg, theme::TEXT, theme::STRONG)
+            .min(rect.w - 60.0);
+        let left = rect.x + (rect.w - tw - 26.0) * 0.5;
+        let (cx, cy) = (left + 9.0, rect.y + rect.h * 0.5);
+        r.fill_circle(cx, cy, 9.0, th.success.with_alpha(0.22));
+        r.draw_line(cx - 3.8, cy + 0.2, cx - 0.9, cy + 3.1, 1.8, th.success);
+        r.draw_line(cx - 0.9, cy + 3.1, cx + 4.1, cy - 2.8, 1.8, th.success);
+        ty.draw(
+            r,
+            msg,
+            RectF {
+                x: left + 26.0,
+                w: tw + 1.0,
+                ..rect
+            },
+            theme::TEXT,
+            theme::STRONG,
+            th.text,
             TextAlign::Left,
-            crisp,
         );
     }
 
     fn draw_notify_layer(&mut self, r: &mut NativeRenderer, family: &str, fs: f32, crisp: bool) {
-        let pal = Self::palette();
+        let th = self.theme;
+        let ty = Type { family, fs, crisp };
         let tr = i18n::tr(Lang::from_code(&self.config.language));
         let s = self.config.scale.clamp(0.85, 1.25);
         let metrics = NotifyMetrics::new(s, fs);
@@ -2749,14 +3006,8 @@ impl UiState {
 
                     if slot.is_overflow {
                         // Nút tròn gom `+N` kính xám đá gọn đẹp, không lấn icon desktop app trên Taskbar
-                        r.fill_circle(cx, cy, logo_r, Rgba::u8(34, 41, 56, 0.94 * df));
-                        r.draw_circle(
-                            cx,
-                            cy,
-                            logo_r - 0.5,
-                            1.1,
-                            Rgba::u8(216, 226, 242, 0.32 * df),
-                        );
+                        r.fill_circle(cx, cy, logo_r, theme::DOCK.raised.fade(0.96 * df));
+                        r.draw_circle(cx, cy, logo_r - 0.5, 1.1, theme::DOCK.muted.fade(0.40 * df));
                         r.draw_text(
                             &slot.badge,
                             cx - logo_r,
@@ -2764,9 +3015,9 @@ impl UiState {
                             logo_r * 2.0,
                             logo_r * 2.0,
                             family,
-                            11.0 * fs * zoom,
-                            700,
-                            Rgba::u8(232, 238, 248, 0.96 * df),
+                            theme::META * fs * zoom,
+                            theme::STRONG,
+                            theme::DOCK.text.fade(df),
                             TextAlign::Center,
                             false,
                         );
@@ -2795,7 +3046,7 @@ impl UiState {
                     let bw = if slot.count > 9 { bh + 3.5 * s } else { bh };
                     let bx = ir.x + ir.w - bw + 2.0 * s;
                     let by = (ir.y - 2.0 * s).max(dock.y + 0.6) + draw_y_shift;
-                    r.fill_rounded_rect(bx, by, bw, bh, bh * 0.5, Rgba::u8(239, 68, 68, 0.96 * df));
+                    r.fill_rounded_rect(bx, by, bw, bh, bh * 0.5, theme::DOCK.badge.fade(df));
                     r.draw_rounded_rect(
                         bx,
                         by,
@@ -2812,7 +3063,7 @@ impl UiState {
                         bw,
                         bh,
                         family,
-                        (8.8 * fs).min(bh * 0.78),
+                        (theme::BADGE * fs).min(bh * 0.78),
                         700,
                         Rgba::u8(255, 255, 255, 0.98 * df),
                         TextAlign::Center,
@@ -2878,7 +3129,7 @@ impl UiState {
                 let body_max_w = (pop_raw.w - (card_pad_x + text_pad_x) * 2.0).max(160.0);
                 let max_lines = if items.len() <= 2 { 3 } else { 2 };
                 let title_h = metrics.title;
-                let line_h = metrics.line;
+                let line_h = r.snap(metrics.line);
                 let row_pad_v = 5.5 * s;
                 let row_gap = 3.0 * s;
                 let header_h = metrics.header;
@@ -2900,7 +3151,7 @@ impl UiState {
                             &it.body,
                             body_max_w,
                             family,
-                            MESSAGE_SIZE * fs,
+                            theme::TEXT * fs,
                             body_w_cfg,
                             max_lines,
                         )
@@ -2970,7 +3221,7 @@ impl UiState {
                 } else {
                     tr.notify_mark_all_read.to_string()
                 };
-                let clear_w = (r.measure_text_width(&clear_label, family, META_SIZE * fs, 600)
+                let clear_w = (r.measure_text_width(&clear_label, family, theme::META * fs, 600)
                     + 12.0 * s)
                     .clamp(54.0 * s, 118.0 * s);
                 let micro_label = if total > count_drawn {
@@ -2989,9 +3240,9 @@ impl UiState {
                     (pop.w - clear_w - 30.0 * s).max(80.0),
                     17.0 * unit,
                     family,
-                    META_SIZE * fs,
+                    theme::META * fs,
                     600,
-                    Rgba::u8(180, 197, 216, pf),
+                    th.muted.fade(pf),
                     TextAlign::Left,
                     crisp,
                 );
@@ -3009,7 +3260,7 @@ impl UiState {
                         clear_rect.w,
                         clear_rect.h,
                         5.0 * s,
-                        Rgba::u8(255, 255, 255, 0.12 * pf),
+                        th.hover().fade(2.0 * pf),
                     );
                 }
                 r.draw_text(
@@ -3019,12 +3270,12 @@ impl UiState {
                     clear_rect.w,
                     clear_rect.h,
                     family,
-                    META_SIZE * fs,
+                    theme::META * fs,
                     600,
                     if clear_hov {
-                        pal.text_primary.with_alpha(pf)
+                        th.text.fade(pf)
                     } else {
-                        Rgba::from_hex(&self.config.accent_color, pf)
+                        th.accent.fade(pf)
                     },
                     TextAlign::Center,
                     crisp,
@@ -3049,7 +3300,7 @@ impl UiState {
                         2.2 * s,
                         thumb_h,
                         1.1 * s,
-                        Rgba::u8(190, 206, 228, 0.42 * pf),
+                        th.faint.fade(0.6 * pf),
                     );
                 }
 
@@ -3067,13 +3318,13 @@ impl UiState {
                     let is_replying_row = self.reply_item_id == Some(it.id);
                     let reply_rect = RectF {
                         x: row.x + row.w - 60.0 * unit,
-                        y: row.y + row_pad_v - 1.5 * s,
+                        y: row.y + row_pad_v + title_h * 0.5 + 0.8 * unit - 9.5 * s,
                         w: 20.0 * s,
                         h: 19.0 * s,
                     };
                     let del_rect = RectF {
                         x: row.x + row.w - 24.0 * s,
-                        y: row.y + row_pad_v - 1.5 * s,
+                        y: row.y + row_pad_v + title_h * 0.5 + 0.8 * unit - 9.5 * s,
                         w: 19.0 * s,
                         h: 19.0 * s,
                     };
@@ -3084,16 +3335,7 @@ impl UiState {
                             row.w,
                             row.h,
                             8.0 * s,
-                            Rgba::u8(
-                                255,
-                                255,
-                                255,
-                                if is_replying_row {
-                                    0.08 * pf
-                                } else {
-                                    0.075 * pf
-                                },
-                            ),
+                            th.hover().fade(pf),
                         );
                         // Thanh điểm nhấn mỏng 2.5px bên mép trái khi rê chuột hoặc đang mở ô trả lời
                         r.fill_rounded_rect(
@@ -3126,13 +3368,23 @@ impl UiState {
                             || row_title.contains("chờ")
                             || row_title.contains('?');
                         let title_col = if it.is_error {
-                            Rgba::u8(238, 160, 160, 0.94 * pf)
+                            th.error.fade(pf)
                         } else if is_attention {
-                            Rgba::u8(235, 212, 152, 0.94 * pf)
+                            th.warning.fade(pf)
                         } else {
-                            Rgba::u8(244, 247, 251, pf)
+                            th.text.fade(pf)
                         };
-                        let avail_w = (row.w - text_pad_x * 2.0 - 64.0 * unit).max(80.0);
+                        let lead = if it.is_error { 17.0 * unit } else { 0.0 };
+                        let title_x = row.x + text_pad_x + lead;
+                        let avail_w = (row.w - text_pad_x * 2.0 - 64.0 * unit - lead).max(80.0);
+                        if it.is_error {
+                            r.draw_alert_icon(
+                                row.x + text_pad_x + 6.0 * unit,
+                                cur_y + title_h * 0.5,
+                                6.0 * unit,
+                                th.error.fade(pf),
+                            );
+                        }
 
                         // Nếu tiêu đề có dạng "Trạng thái · TênProject" (hoặc nhóm +N: "Tiêu đề · TênApp") -> tách thành pill màu mảnh siêu gọn!
                         if let Some((head, proj)) = row_title.rsplit_once(" · ") {
@@ -3146,34 +3398,34 @@ impl UiState {
                                     .measure_text_width(
                                         head_trim,
                                         family,
-                                        MESSAGE_SIZE * fs,
-                                        SENDER_WEIGHT,
+                                        theme::TEXT * fs,
+                                        theme::STRONG,
                                     )
                                     .min(avail_w * 0.66);
                                 r.draw_text(
                                     head_trim,
-                                    row.x + text_pad_x,
+                                    title_x,
                                     cur_y,
                                     head_w + 2.0,
                                     title_h,
                                     family,
-                                    MESSAGE_SIZE * fs,
-                                    SENDER_WEIGHT,
+                                    theme::TEXT * fs,
+                                    theme::STRONG,
                                     title_col,
                                     TextAlign::Left,
                                     crisp,
                                 );
-                                let pill_x = row.x + text_pad_x + head_w + 6.0 * s;
-                                let pill_max_w = (row.x + text_pad_x + avail_w - pill_x).max(0.0);
+                                let pill_x = title_x + head_w + 6.0 * s;
+                                let pill_max_w = (title_x + avail_w - pill_x).max(0.0);
                                 if pill_max_w >= 26.0 * s {
                                     let pw = (r.measure_text_width(
                                         proj_trim,
                                         family,
-                                        META_SIZE * fs,
+                                        theme::META * fs,
                                         600,
                                     ) + 10.0 * s)
                                         .min(pill_max_w);
-                                    let ph = 15.5 * s;
+                                    let ph = 15.5 * unit;
                                     let py = cur_y + (title_h - ph) * 0.5;
                                     r.fill_rounded_rect(
                                         pill_x,
@@ -3199,9 +3451,9 @@ impl UiState {
                                         (pw - 8.0 * s).max(10.0),
                                         ph,
                                         family,
-                                        META_SIZE * fs,
+                                        theme::META * fs,
                                         600,
-                                        Rgba::u8(214, 222, 234, 0.90 * pf),
+                                        th.text.fade(pf),
                                         TextAlign::Center,
                                         false,
                                     );
@@ -3209,13 +3461,13 @@ impl UiState {
                             } else {
                                 r.draw_text(
                                     &row_title,
-                                    row.x + text_pad_x,
+                                    title_x,
                                     cur_y,
                                     avail_w,
                                     title_h,
                                     family,
-                                    MESSAGE_SIZE * fs,
-                                    SENDER_WEIGHT,
+                                    theme::TEXT * fs,
+                                    theme::STRONG,
                                     title_col,
                                     TextAlign::Left,
                                     crisp,
@@ -3224,13 +3476,13 @@ impl UiState {
                         } else {
                             r.draw_text(
                                 &row_title,
-                                row.x + text_pad_x,
+                                title_x,
                                 cur_y,
                                 avail_w,
                                 title_h,
                                 family,
-                                MESSAGE_SIZE * fs,
-                                SENDER_WEIGHT,
+                                theme::TEXT * fs,
+                                theme::STRONG,
                                 title_col,
                                 TextAlign::Left,
                                 crisp,
@@ -3238,7 +3490,7 @@ impl UiState {
                         }
 
                         // Nút mũi tên Reply (↩) gọn ngay bên trong mỗi dòng thông báo
-                        let rep_hov = reply_rect.contains(self.mouse_x, self.mouse_y);
+                        let rep_hov = reply_rect.grow(3.0).contains(self.mouse_x, self.mouse_y);
                         if rep_hov || is_replying_row {
                             r.fill_circle(
                                 reply_rect.x + reply_rect.w * 0.5,
@@ -3247,16 +3499,16 @@ impl UiState {
                                 if is_replying_row {
                                     acc_col.with_alpha(0.32 * pf)
                                 } else {
-                                    Rgba::u8(255, 255, 255, 0.16 * pf)
+                                    th.hover().fade(2.0 * pf)
                                 },
                             );
                         }
                         let rep_col = if is_replying_row || rep_hov {
-                            Rgba::u8(255, 255, 255, 0.98 * pf)
+                            th.text.fade(pf)
                         } else if row_hov {
-                            Rgba::u8(226, 236, 250, 0.88 * pf)
+                            th.muted.fade(pf)
                         } else {
-                            Rgba::u8(176, 192, 212, 0.56 * pf)
+                            th.faint.fade(pf)
                         };
                         r.draw_reply_icon(
                             reply_rect.x + reply_rect.w * 0.5,
@@ -3266,12 +3518,12 @@ impl UiState {
                         );
 
                         if row_hov {
-                            if del_rect.contains(self.mouse_x, self.mouse_y) {
+                            if del_rect.grow(3.0).contains(self.mouse_x, self.mouse_y) {
                                 r.fill_circle(
                                     del_rect.x + del_rect.w * 0.5,
                                     del_rect.y + del_rect.h * 0.5,
                                     8.5 * s,
-                                    Rgba::u8(255, 255, 255, 0.16 * pf),
+                                    th.hover().fade(2.0 * pf),
                                 );
                             }
                             r.draw_text(
@@ -3281,9 +3533,9 @@ impl UiState {
                                 del_rect.w,
                                 del_rect.h,
                                 family,
-                                11.5 * fs,
-                                600,
-                                pal.text_primary.with_alpha(0.95 * pf),
+                                theme::SMALL * fs,
+                                theme::STRONG,
+                                th.text.fade(0.95 * pf),
                                 TextAlign::Center,
                                 crisp,
                             );
@@ -3291,13 +3543,13 @@ impl UiState {
                             r.draw_text(
                                 &it.time_hm,
                                 row.x + row.w - 39.0 * unit,
-                                cur_y,
+                                cur_y + ty.drop(theme::META),
                                 34.0 * unit,
                                 title_h,
                                 family,
-                                META_SIZE * fs,
-                                500,
-                                Rgba::u8(169, 187, 209, pf),
+                                theme::META * fs,
+                                theme::REGULAR,
+                                th.muted.fade(pf),
                                 TextAlign::Center,
                                 crisp,
                             );
@@ -3313,9 +3565,9 @@ impl UiState {
                             body_max_w,
                             line_h,
                             family,
-                            MESSAGE_SIZE * fs,
+                            theme::TEXT * fs,
                             body_w_cfg,
-                            Rgba::u8(233, 241, 251, pf),
+                            th.text.fade(pf),
                             TextAlign::Left,
                             crisp,
                         );
@@ -3327,12 +3579,12 @@ impl UiState {
                         action: WidgetAction::NotifyOpenItem(it.id),
                     });
                     self.widgets.push(HitItem {
-                        rect: reply_rect,
+                        rect: reply_rect.grow(3.0),
                         action: WidgetAction::NotifyStartReply(it.id, false),
                     });
                     if row_hov {
                         self.widgets.push(HitItem {
-                            rect: del_rect,
+                            rect: del_rect.grow(3.0),
                             action: WidgetAction::NotifyDismissItem(it.id),
                         });
                     }
@@ -3349,12 +3601,10 @@ impl UiState {
                                 w: bar_w,
                                 h: reply_box_h,
                             },
-                            acc_col,
-                            family,
-                            fs,
+                            row_acc,
                             s,
+                            ty,
                             pf,
-                            crisp,
                         );
                     }
 
@@ -3366,7 +3616,7 @@ impl UiState {
                             pop.x + pop.w - 12.0 * s,
                             ry + row_gap * 0.5,
                             1.0,
-                            Rgba::u8(255, 255, 255, 0.085 * pf),
+                            th.divider().fade(pf),
                         );
                         ry += row_gap;
                     }
@@ -3396,7 +3646,7 @@ impl UiState {
                 let popup_line_h = metrics.popup_line;
                 let body_w_cfg = self.body_weight();
                 let expanded_lines: Vec<String> = if self.popup_hovered && !replying_popup {
-                    wrap_lines_ellipsis(r, sub, body_w, family, MESSAGE_SIZE * fs, body_w_cfg, 3)
+                    wrap_lines_ellipsis(r, sub, body_w, family, theme::TEXT * fs, body_w_cfg, 3)
                 } else {
                     Vec::new()
                 };
@@ -3426,11 +3676,8 @@ impl UiState {
                         vis_alpha,
                     )
                 };
-                let col = if it.is_error {
-                    Rgba::u8(248, 113, 113, 1.0 * alpha)
-                } else {
-                    Rgba::from_hex(&it.accent_hex, 0.98 * alpha)
-                };
+                // Màu app chỉ nói tin đến từ đâu. Lỗi có icon và màu chữ riêng.
+                let col = Rgba::from_hex(&it.accent_hex, 0.98 * alpha);
 
                 let pop_radius = if replying_popup || expanded_lines.len() > 1 {
                     13.0 * s
@@ -3468,19 +3715,29 @@ impl UiState {
 
                 let tx = pr.x + 45.0 * s;
                 let hovered = self.popup_hovered || pr_raw.contains(self.mouse_x, self.mouse_y);
-                let tw = (pr.w - (tx - pr.x) - 62.0 * unit).max(110.0);
                 let title_y = pr.y + 3.0 * s;
-                let title_h = 19.0 * s;
+                let title_h = metrics.popup_title;
+                let lead = if it.is_error { 17.0 * unit } else { 0.0 };
+                if it.is_error {
+                    r.draw_alert_icon(
+                        tx + 6.0 * unit,
+                        title_y + title_h * 0.5,
+                        6.0 * unit,
+                        th.error.fade(alpha),
+                    );
+                }
+                let title_x = tx + lead;
+                let tw = (pr.w - (title_x - pr.x) - 62.0 * unit).max(110.0);
                 let body_y = title_y + title_h;
                 // Khi tin không có nội dung riêng, giữ tiêu đề ở dòng dưới để tránh lặp.
                 let is_attention =
                     it.title.contains("Cần ") || it.title.contains("chờ") || it.title.contains('?');
                 let app_col = if it.is_error {
-                    Rgba::u8(238, 160, 160, 0.94 * alpha)
+                    th.error.fade(alpha)
                 } else if is_attention {
-                    Rgba::u8(235, 212, 152, 0.94 * alpha)
+                    th.warning.fade(alpha)
                 } else {
-                    Rgba::u8(244, 247, 251, alpha)
+                    th.text.fade(alpha)
                 };
                 let (sender, source) = if it.title.trim().is_empty()
                     || it.body.trim().is_empty()
@@ -3491,20 +3748,20 @@ impl UiState {
                     (&it.title, Some(&it.app_name))
                 };
                 let sender_w = if source.is_some() {
-                    r.measure_text_width(sender, family, MESSAGE_SIZE * fs, SENDER_WEIGHT)
+                    r.measure_text_width(sender, family, theme::TEXT * fs, theme::STRONG)
                         .min(tw * 0.70)
                 } else {
                     tw
                 };
                 r.draw_text(
                     sender,
-                    tx,
+                    title_x,
                     title_y,
                     sender_w + 2.0,
                     title_h,
                     family,
-                    MESSAGE_SIZE * fs,
-                    SENDER_WEIGHT,
+                    theme::TEXT * fs,
+                    theme::STRONG,
                     app_col,
                     TextAlign::Left,
                     crisp,
@@ -3513,20 +3770,20 @@ impl UiState {
                     let left = sender_w + 2.0;
                     r.draw_text(
                         &format!("  ·  {app}"),
-                        tx + left,
-                        title_y,
+                        title_x + left,
+                        title_y + ty.drop(theme::META),
                         tw - left,
                         title_h,
                         family,
-                        11.5 * fs,
-                        500,
-                        Rgba::u8(169, 187, 209, alpha),
+                        theme::META * fs,
+                        theme::REGULAR,
+                        th.muted.fade(alpha),
                         TextAlign::Left,
                         crisp,
                     );
                 }
 
-                let body_col = Rgba::u8(233, 241, 251, alpha);
+                let body_col = th.text.fade(alpha);
                 if expanded_lines.len() > 1 {
                     let mut ly = body_y;
                     for line in &expanded_lines {
@@ -3537,13 +3794,13 @@ impl UiState {
                             body_w,
                             popup_line_h,
                             family,
-                            MESSAGE_SIZE * fs,
+                            theme::TEXT * fs,
                             body_w_cfg,
                             body_col,
                             TextAlign::Left,
                             crisp,
                         );
-                        ly += popup_line_h;
+                        ly += r.snap(popup_line_h);
                     }
                 } else {
                     r.draw_text(
@@ -3553,7 +3810,7 @@ impl UiState {
                         body_w,
                         popup_line_h,
                         family,
-                        MESSAGE_SIZE * fs,
+                        theme::TEXT * fs,
                         body_w_cfg,
                         body_col,
                         TextAlign::Left,
@@ -3564,11 +3821,13 @@ impl UiState {
                 // Nút mũi tên Reply (↩) cố định gọn bên trong thanh Popup
                 let pop_reply_rect = RectF {
                     x: pr.x + pr.w - 39.0 * unit - 19.0 * s,
-                    y: title_y,
+                    y: title_y + title_h * 0.5 + 0.8 * unit - 9.5 * s,
                     w: 19.0 * s,
                     h: 19.0 * s,
                 };
-                let pop_rep_hov = pop_reply_rect.contains(self.mouse_x, self.mouse_y);
+                let pop_rep_hov = pop_reply_rect
+                    .grow(3.0)
+                    .contains(self.mouse_x, self.mouse_y);
                 if pop_rep_hov || replying_popup {
                     r.fill_circle(
                         pop_reply_rect.x + pop_reply_rect.w * 0.5,
@@ -3577,7 +3836,7 @@ impl UiState {
                         if replying_popup {
                             col.with_alpha(0.32 * alpha)
                         } else {
-                            Rgba::u8(255, 255, 255, 0.16 * alpha)
+                            th.hover().fade(2.0 * alpha)
                         },
                     );
                 }
@@ -3586,11 +3845,11 @@ impl UiState {
                     pop_reply_rect.y + pop_reply_rect.h * 0.5,
                     10.8 * s,
                     if replying_popup || pop_rep_hov {
-                        Rgba::u8(255, 255, 255, 0.98 * alpha)
+                        th.text.fade(alpha)
                     } else if hovered {
-                        Rgba::u8(226, 236, 250, 0.90 * alpha)
+                        th.muted.fade(alpha)
                     } else {
-                        Rgba::u8(180, 196, 216, 0.64 * alpha)
+                        th.faint.fade(alpha)
                     },
                 );
 
@@ -3601,12 +3860,12 @@ impl UiState {
                     h: 19.0 * s,
                 };
                 if hovered || replying_popup {
-                    if close_rect.contains(self.mouse_x, self.mouse_y) {
+                    if close_rect.grow(3.0).contains(self.mouse_x, self.mouse_y) {
                         r.fill_circle(
                             close_rect.x + close_rect.w * 0.5,
                             close_rect.y + close_rect.h * 0.5,
                             8.5 * s,
-                            Rgba::u8(255, 255, 255, 0.16 * alpha),
+                            th.hover().fade(2.0 * alpha),
                         );
                     }
                     r.draw_text(
@@ -3616,9 +3875,9 @@ impl UiState {
                         close_rect.w,
                         close_rect.h,
                         family,
-                        12.0 * fs,
-                        600,
-                        pal.text_primary.with_alpha(alpha),
+                        theme::SMALL * fs,
+                        theme::STRONG,
+                        th.text.fade(alpha),
                         TextAlign::Center,
                         crisp,
                     );
@@ -3626,13 +3885,13 @@ impl UiState {
                     r.draw_text(
                         &it.time_hm,
                         pr.x + pr.w - 39.0 * unit,
-                        title_y,
+                        title_y + ty.drop(theme::META),
                         33.0 * unit,
                         title_h,
                         family,
-                        META_SIZE * fs,
+                        theme::META * fs,
                         500,
-                        Rgba::u8(169, 187, 209, alpha),
+                        th.muted.fade(alpha),
                         TextAlign::Center,
                         crisp,
                     );
@@ -3650,11 +3909,11 @@ impl UiState {
                     action: WidgetAction::NotifyOpenItem(it.id),
                 });
                 self.widgets.push(HitItem {
-                    rect: pop_reply_rect,
+                    rect: pop_reply_rect.grow(3.0),
                     action: WidgetAction::NotifyStartReply(it.id, true),
                 });
                 self.widgets.push(HitItem {
-                    rect: close_rect,
+                    rect: close_rect.grow(3.0),
                     action: WidgetAction::NotifyDismissPopup,
                 });
 
@@ -3665,14 +3924,12 @@ impl UiState {
                             x: pr.x + 10.0 * s,
                             y: pr.y + metrics.popup + 2.0 * s,
                             w: (pr.w - 20.0 * s).max(120.0),
-                            h: 30.0 * s,
+                            h: 30.0 * unit,
                         },
                         col,
-                        family,
-                        fs,
                         s,
+                        ty,
                         alpha,
-                        crisp,
                     );
                 } else {
                     // Đường tiến độ mảnh tinh tế (1.5px) dịu nhẹ ôm sát đáy thẻ
@@ -3699,162 +3956,72 @@ impl UiState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn draw_inline_reply_bar(
         &mut self,
         r: &mut NativeRenderer,
         rect: RectF,
         accent: Rgba,
-        family: &str,
-        fs: f32,
         s: f32,
+        ty: Type,
         alpha: f32,
-        crisp: bool,
     ) {
-        let send_w = 46.0 * fs.max(s);
-        let gap = 5.0 * s;
-        let inp_w = (rect.w - send_w - gap).max(80.0);
-        let inp_rect = RectF {
-            x: rect.x,
-            y: rect.y,
-            w: inp_w,
-            h: rect.h,
+        let th = self.theme;
+        let tr = i18n::tr(Lang::from_code(&self.config.language));
+        let gap = 6.0 * s;
+        let send_w = 48.0 * ty.fs.max(s);
+        let input = RectF {
+            w: (rect.w - send_w - gap).max(80.0),
+            ..rect
         };
-        let send_rect = RectF {
-            x: rect.x + inp_w + gap,
-            y: rect.y + 1.0 * s,
+        let send = RectF {
+            x: input.x + input.w + gap,
             w: send_w,
-            h: (rect.h - 2.0 * s).max(18.0),
+            ..rect
         };
-
-        // Khung nhập liệu Kính xám đá êm mắt, viền accent dịu nhẹ
-        r.fill_rounded_rect(
-            inp_rect.x,
-            inp_rect.y,
-            inp_rect.w,
-            inp_rect.h,
-            9.0 * s,
-            Rgba::u8(14, 18, 27, 0.84 * alpha),
-        );
-        r.draw_rounded_rect(
-            inp_rect.x + 0.5,
-            inp_rect.y + 0.5,
-            (inp_rect.w - 1.0).max(1.0),
-            (inp_rect.h - 1.0).max(1.0),
-            8.5 * s,
-            1.0,
-            accent.with_alpha(0.56 * alpha),
-        );
-
-        let caret = !self.edit_select_all
-            && SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .div_euclid(500)
-                .is_multiple_of(2);
-        let vi = Lang::from_code(&self.config.language) == Lang::Vi;
-        let placeholder = if !self.reply_recipient_label.is_empty() {
-            if vi {
-                format!(
-                    "→ {}: Enter điền · Ctrl+Enter gửi",
-                    self.reply_recipient_label
-                )
-            } else {
-                format!(
-                    "→ {}: Enter fill · Ctrl+Enter send",
-                    self.reply_recipient_label
-                )
-            }
-        } else if vi {
-            "Trả lời… (Enter điền · Ctrl+Enter gửi ngay)".to_string()
-        } else {
-            "Reply… (Enter fill · Ctrl+Enter send)".to_string()
-        };
-        let show_txt = format_visible_edit_text(
-            &self.edit_buffer,
-            self.edit_cursor,
+        self.draw_input(
             r,
-            &placeholder,
-            caret,
-            (inp_rect.w - 14.0 * s).max(20.0),
-            family,
-            13.0 * fs,
-            500,
+            input,
+            s,
+            ty,
+            tr.reply_hint,
+            th.tinted_text(accent),
+            alpha,
+            true,
         );
-        if self.edit_select_all && !self.edit_buffer.is_empty() {
-            let tw = (r.measure_text_width(&self.edit_buffer, family, 13.0 * fs, 500) + 6.0)
-                .min(inp_rect.w - 12.0)
-                .max(0.0);
-            r.fill_rounded_rect(
-                inp_rect.x + 6.0 * s,
-                inp_rect.y + 4.0 * s,
-                tw,
-                inp_rect.h - 8.0 * s,
-                4.0,
-                accent.with_alpha(0.28 * alpha),
-            );
-        }
-        r.draw_text(
-            &show_txt,
-            inp_rect.x + 8.0 * s,
-            inp_rect.y,
-            (inp_rect.w - 14.0 * s).max(20.0),
-            inp_rect.h,
-            family,
-            13.0 * fs,
-            500,
-            if self.edit_buffer.is_empty() {
-                Rgba::u8(169, 187, 209, alpha)
-            } else {
-                Rgba::u8(244, 247, 251, alpha)
-            },
-            TextAlign::Left,
-            crisp,
-        );
-
-        // Nút nhãn rõ "Điền" / "Fill" (mặc định an toàn không tự Enter)
-        let send_hov = send_rect.contains(self.mouse_x, self.mouse_y);
-        let has_txt = !self.edit_buffer.trim().is_empty();
-        let btn_a = if has_txt {
-            if send_hov {
-                0.88
-            } else {
-                0.74
-            }
-        } else if send_hov {
-            0.34
+        // Màu app làm nền nút, chữ tự chọn trắng hoặc đen. Chưa có chữ thì nút lùi lại.
+        let ready = !self.edit_buffer.trim().is_empty();
+        let hot = send.contains(self.mouse_x, self.mouse_y);
+        let base = if th.contrast {
+            th.accent
         } else {
-            0.22
+            accent.with_alpha(1.0)
         };
-        r.fill_rounded_rect(
-            send_rect.x,
-            send_rect.y,
-            send_rect.w,
-            send_rect.h,
-            8.0 * s,
-            accent.with_alpha(btn_a * alpha),
-        );
-        r.draw_text(
-            if vi { "Điền" } else { "Fill" },
-            send_rect.x,
-            send_rect.y,
-            send_rect.w,
-            send_rect.h,
-            family,
-            META_SIZE * fs,
-            650,
-            Rgba::u8(244, 248, 255, if has_txt { 0.97 } else { 0.68 } * alpha),
+        let fill = match (ready, hot) {
+            (false, _) => th.raised,
+            (true, false) => base,
+            (true, true) => theme::mix(base, th.text, 0.16),
+        };
+        r.fill_rounded_rect(send.x, send.y, send.w, send.h, 8.0 * s, fill.fade(alpha));
+        ty.draw(
+            r,
+            tr.reply_btn,
+            send,
+            theme::META,
+            theme::STRONG,
+            if ready {
+                theme::on_color(fill)
+            } else {
+                th.muted
+            }
+            .fade(alpha),
             TextAlign::Center,
-            false,
         );
-
         self.widgets.push(HitItem {
-            rect: inp_rect,
+            rect: input,
             action: WidgetAction::NotifyReplyInputBox,
         });
         self.widgets.push(HitItem {
-            rect: send_rect,
+            rect: send,
             action: WidgetAction::NotifySubmitReply(false),
         });
     }
@@ -3877,51 +4044,6 @@ fn visible_edit_slice_start(caret_pos: usize, mut fits: impl FnMut(usize) -> boo
         }
     }
     lo
-}
-
-/// Chuỗi hiển thị trong ô nhập liệu kèm con trỏ `│` ở đúng vị trí `edit_cursor`,
-/// tự cuộn ngang giữ con trỏ luôn nhìn thấy bằng tìm kiếm nhị phân `O(log N)`!
-#[allow(clippy::too_many_arguments)]
-fn format_visible_edit_text(
-    buf: &str,
-    cursor: usize,
-    r: &mut NativeRenderer,
-    placeholder: &str,
-    caret: bool,
-    max_w: f32,
-    family: &str,
-    size: f32,
-    weight: u16,
-) -> String {
-    if buf.is_empty() {
-        return format!("{}{}", if caret { "│" } else { " " }, placeholder);
-    }
-    let len = buf.chars().count();
-    let cur = cursor.min(len);
-    let b = buf
-        .char_indices()
-        .nth(cur)
-        .map_or(buf.len(), |(idx, _)| idx);
-    let mut full = String::with_capacity(buf.len() + 4);
-    full.push_str(&buf[..b]);
-    if caret {
-        full.push('│');
-    }
-    full.push_str(&buf[b..]);
-
-    if max_w <= 24.0 || r.measure_text_width(&full, family, size, weight) <= max_w {
-        return full;
-    }
-    // Bảng ánh xạ chỉ số ký tự -> vị trí byte UTF-8 để cắt slice O(1) không cần cấp phát Vec<char>
-    let mut boundaries: Vec<usize> = full.char_indices().map(|(i, _)| i).collect();
-    boundaries.push(full.len());
-    let caret_pos = (if caret { cur + 1 } else { cur }).min(boundaries.len() - 1);
-    let limit = max_w - 6.0;
-    let start = visible_edit_slice_start(caret_pos, |s_idx| {
-        let slice = &full[boundaries[s_idx]..boundaries[caret_pos]];
-        r.measure_text_width(slice, family, size, weight) <= limit
-    });
-    full[boundaries[start]..].to_string()
 }
 
 /// Xuống dòng theo độ rộng thực của DirectWrite; ở dòng cuối (`max_lines`) giữ nguyên phần chữ dư
@@ -4027,8 +4149,14 @@ mod tests {
         assert_eq!(normal.popup_height(1, true, 1.0), 86.0);
         let large = NotifyMetrics::new(1.0, 1.35);
         assert!(large.line >= 25.0);
-        assert_eq!(large.popup_height(0, false, 1.0), 46.0);
-        assert_eq!(large.popup_height(4, false, 1.0), 81.0);
+        // Chữ to thì ô phải cao theo (Segoe cần 1,33 lần cỡ chữ), không cắt "g", "ọ", "ụ".
+        assert!(large.popup_line >= 13.5 * 1.35 * 1.29);
+        assert!(large.popup_title >= 13.5 * 1.35 * 1.33);
+        assert!(large.popup_height(1, false, 1.0) >= large.popup_title + large.popup_line);
+        assert_eq!(
+            large.popup_height(9, false, 1.0),
+            large.popup + 2.0 * large.popup_line
+        );
         let mut ui = UiState::new(AppConfig::default());
         ui.push_notification(sample_message());
         ui.popup_hovered = true;
@@ -4055,6 +4183,84 @@ mod tests {
             win_notif_id: None,
             is_error: false,
         }
+    }
+
+    #[test]
+    fn note_draft_survives_losing_focus_and_clears_after_saving() {
+        let mut ui = UiState::new(AppConfig::default());
+        ui.open_quick_note();
+        ui.paste_into_focused_field("Hỏi thầy phần chuẩn hóa");
+        ui.close_quick_note();
+        ui.open_documents(String::new());
+        assert_eq!(ui.edit_buffer, "");
+        ui.open_quick_note();
+        assert_eq!(ui.edit_buffer, "Hỏi thầy phần chuẩn hóa");
+        // Bấm phím tắt lần nữa khi bảng đang mở cũng không xóa chữ.
+        ui.open_quick_note();
+        assert_eq!(ui.edit_buffer, "Hỏi thầy phần chuẩn hóa");
+        // Lưu lỗi rồi đóng: vẫn còn nháp.
+        ui.on_quick_note_save_error("đầy ổ đĩa".into());
+        ui.close_quick_note();
+        ui.open_quick_note();
+        assert_eq!(ui.edit_buffer, "Hỏi thầy phần chuẩn hóa");
+        ui.on_quick_note_saved();
+        ui.open_quick_note();
+        assert_eq!(ui.edit_buffer, "");
+    }
+
+    #[test]
+    fn reply_draft_survives_losing_focus() {
+        let mut ui = UiState::new(AppConfig::default());
+        ui.push_notification(sample_message());
+        let id = ui.notify.items[0].id;
+        ui.start_notify_reply(id, true);
+        ui.paste_into_focused_field("Tối mình gửi");
+        ui.close_notify_reply();
+        ui.start_notify_reply(id, true);
+        assert_eq!(ui.edit_buffer, "Tối mình gửi");
+    }
+
+    #[test]
+    fn fullscreen_and_do_not_disturb_keep_messages_silently() {
+        let mut ui = UiState::new(AppConfig {
+            notify_hide_with_taskbar: false,
+            ..Default::default()
+        });
+        ui.fullscreen = true;
+        ui.push_notification(sample_message());
+        assert!(ui.is_idle_hidden(), "không che ứng dụng toàn màn hình");
+        assert_eq!(ui.notify.items.len(), 1);
+        ui.fullscreen = false;
+        assert!(ui.notify_dock_visible());
+
+        ui.config.do_not_disturb = true;
+        ui.push_notification(sample_message());
+        assert!(!ui.notify.has_popup(Instant::now()));
+        assert_eq!(ui.notify.items.len(), 2);
+        ui.config.do_not_disturb = false;
+        ui.push_notification(sample_message());
+        assert!(ui.notify.has_popup(Instant::now()));
+    }
+
+    #[test]
+    fn age_never_says_zero_days() {
+        assert_eq!(age_text(true, 5), "vừa xong");
+        assert_eq!(age_text(true, 7_300), "2 giờ trước");
+        assert_eq!(age_text(true, 86_399), "23 giờ trước");
+        assert_eq!(age_text(true, 86_400 * 12), "12 ngày trước");
+        assert_eq!(age_text(false, 86_400 * 67), "2 mo ago");
+    }
+
+    #[test]
+    fn caret_stays_visible_and_blinking_does_not_move_text() {
+        let width = |t: &str| t.chars().count() as f32 * 10.0;
+        assert_eq!(
+            visible_edit_text("abc", 1, 100.0, width),
+            ("abc".into(), 10.0)
+        );
+        let (shown, caret) = visible_edit_text("Nộp báo cáo CSDL", 16, 60.0, width);
+        assert!("Nộp báo cáo CSDL".ends_with(&shown));
+        assert!(caret <= 60.0 && caret > 0.0);
     }
 
     #[test]

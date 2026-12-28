@@ -2,6 +2,28 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.0 (2026-12-28)
+
+### Mới
+
+- **Cài đặt** trong menu khay, có popup xem trước: giao diện, màu nhấn, cỡ chữ, độ đục của nền, thời gian hiện popup, Không làm phiền, giảm chuyển động, ẩn banner trùng và ngôn ngữ.
+- **Lịch sử thông báo** giữ tối đa 50 tin gần nhất trong RAM, mất khi thoát app.
+- **Không làm phiền**: tin vẫn vào khay và lịch sử, chỉ không hiện popup.
+- **Giao diện sáng**, tự theo Windows. Hỗ trợ chế độ tương phản cao. Nền tô đặc khi Windows tắt hiệu ứng trong suốt.
+
+### Sửa lỗi
+
+- Ghi chú nhanh và Reply giữ lại chữ đang gõ khi đóng bằng `Esc`. Ghi chú nhanh cũng giữ chữ khi mất focus.
+- Tin đến lúc đang xem toàn màn hình không còn bị bỏ qua.
+- Chữ to không còn bị cắt chân chữ và dấu nặng. Popup cao thêm theo `fontScale`, kích thước mặc định giữ nguyên.
+- Emoji hiện đủ màu.
+- Tìm tài liệu không còn tô sáng một phần của từ khác.
+
+### Giao diện
+
+- Bốn cỡ chữ và một bảng 12 màu dùng chung. Chữ trên nút tự chọn trắng hoặc đen theo màu nền. Tin lỗi có thêm biểu tượng, không chỉ dựa vào màu.
+- Trong bảng tìm tài liệu, các nút không còn che tên tệp.
+
 ## v1.8.1 (2026-12-27)
 
 - Giảm số lần kiểm tra taskbar khi chuột ở xa. Làm mới vị trí và tần số màn hình sau Sleep/Wake, đổi DPI và khi Explorer khởi động lại. Thử tạo lại renderer nếu GPU mất kết nối lúc giao diện đứng yên.

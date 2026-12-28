@@ -17,6 +17,7 @@ mod perf;
 mod piewheel_link;
 mod renderer;
 mod system;
+mod theme;
 mod tray;
 mod ui;
 mod win_app;

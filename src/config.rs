@@ -8,7 +8,11 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
+    /// Chỉ đọc để nhận ra bộ màu mặc định cũ. Giao diện hiện dùng `theme`.
+    #[serde(skip_serializing)]
     pub glass_preset: String,
+    /// "auto" (theo Windows), "dark" hoặc "light".
+    pub theme: String,
     pub glass_opacity: f32,
     pub accent_color: String,
     pub scale: f32,
@@ -27,6 +31,8 @@ pub struct AppConfig {
     pub language: String,
     // --- Cài đặt Thông báo sát mép phải ---
     pub notify_enabled: bool,
+    /// Không làm phiền: tin vẫn vào khay và lịch sử, chỉ không bật popup.
+    pub do_not_disturb: bool,
     pub notify_popup_ms: u64,
     pub notify_hover_delay_ms: u64,
     pub notify_hide_with_taskbar: bool,
@@ -38,6 +44,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             glass_preset: "midnight".to_string(),
+            theme: "auto".to_string(),
             glass_opacity: 0.90,
             accent_color: "#81CFFF".to_string(),
             scale: 1.0,
@@ -55,6 +62,7 @@ impl Default for AppConfig {
             start_with_windows: false,
             language: "vi".to_string(),
             notify_enabled: true,
+            do_not_disturb: false,
             notify_popup_ms: 4500,
             notify_hover_delay_ms: 650,
             notify_hide_with_taskbar: true,

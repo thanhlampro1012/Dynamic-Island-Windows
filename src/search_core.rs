@@ -17,19 +17,25 @@ fn plain(c: char) -> char {
 pub fn highlight(text: &str, query: &str) -> Option<(usize, usize)> {
     let chars = mapped(text);
     let haystack: Vec<_> = chars.iter().map(|(_, c)| *c).collect();
-    std::iter::once(query)
-        .chain(query.split_whitespace())
-        .find_map(|q| {
-            let needle: Vec<_> = mapped(q).into_iter().map(|(_, c)| c).collect();
-            if needle.is_empty() {
-                return None;
-            }
-            let i = haystack.windows(needle.len()).position(|s| s == needle)?;
-            Some((
-                chars[i].0,
-                chars.get(i + needle.len()).map_or(text.len(), |c| c.0),
-            ))
-        })
+    let find = |q: &str, whole_word: bool| {
+        let needle: Vec<_> = mapped(q).into_iter().map(|(_, c)| c).collect();
+        if needle.is_empty() {
+            return None;
+        }
+        let i = (0..=haystack.len().checked_sub(needle.len())?).find(|&i| {
+            let end = i + needle.len();
+            haystack[i..end] == needle[..]
+                && (!whole_word
+                    || (i == 0 || !haystack[i - 1].is_alphanumeric())
+                        && haystack.get(end).is_none_or(|c| !c.is_alphanumeric()))
+        })?;
+        Some((
+            chars[i].0,
+            chars.get(i + needle.len()).map_or(text.len(), |c| c.0),
+        ))
+    };
+    // Từ lẻ phải khớp trọn từ, để "dữ" không tô nhầm "Du" trong "Dung".
+    find(query, false).or_else(|| query.split_whitespace().find_map(|q| find(q, true)))
 }
 
 // Match a whole indexed token. The stock Kensaku analyzer retains Vietnamese accents.
@@ -127,6 +133,13 @@ mod tests {
             "new"
         );
     }
+    #[test]
+    fn single_words_highlight_only_whole_words() {
+        assert_eq!(highlight("Tang_Ung_Dung.pdf", "cơ sở dữ liệu"), None);
+        assert_eq!(highlight("bo_du_lieu.pdf", "cơ sở dữ liệu"), Some((3, 5)));
+        assert_eq!(highlight("Dung.pdf", "du"), Some((0, 2)));
+    }
+
     #[test]
     fn folded_phrase() {
         let text = "Cơ  sở dữ liệu";
