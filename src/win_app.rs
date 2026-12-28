@@ -175,6 +175,7 @@ const WM_APP_DOCUMENTS: u32 = WM_APP + 14;
 const WM_OPEN_DOCUMENTS: u32 = WM_APP + 15;
 const WM_APP_NOTIF: u32 = WM_APP + 16;
 const WM_REPLY_RESULT: u32 = WM_APP + 17;
+const WM_APP_ICON_READY: u32 = WM_APP + 18;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -1348,6 +1349,7 @@ fn build_ipc_notify_input(
         "piewheel".to_string()
     };
 
+    let initials;
     let (def_id, def_name, def_badge, def_color, def_target) = if key.contains("antigravity") {
         ("antigravity", "Antigravity", "AG", "#0EA5E9", "antigravity")
     } else if key.contains("claude") {
@@ -1383,10 +1385,11 @@ fn build_ipc_notify_input(
     } else if key.contains("youtube") {
         ("youtube", "YouTube", "YT", "#FF0000", "chrome")
     } else {
+        initials = crate::notifications::short_initials(if app.is_empty() { &key } else { &app });
         (
             key.as_str(),
             app.as_str(),
-            "AI",
+            initials.as_str(),
             fallback_accent,
             key.as_str(),
         )
@@ -1725,6 +1728,7 @@ unsafe extern "system" fn wnd_proc(
                         error,
                         &ctx.ui.config.accent_color,
                     );
+                    crate::app_icons::remember_source(&input.app_id, "", &input.app_name);
                     let tb = ctx.taskbar_cache.query(ctx.hwnd);
                     ctx.taskbar_hook
                         .ensure_attached(ctx.taskbar_cache.tray_hwnd());
@@ -1777,6 +1781,10 @@ unsafe extern "system" fn wnd_proc(
                     sync_gpu_release_timer(ctx);
                 }
             });
+            LRESULT(0)
+        }
+        WM_APP_ICON_READY => {
+            with_ctx(|ctx| ctx.ui.dirty = true);
             LRESULT(0)
         }
         WM_APP_NOTIF => {
@@ -2156,6 +2164,7 @@ pub fn run() {
 
     let wm_taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let tray_icon = TrayIcon::new(hwnd, WM_APP_TRAY);
+    crate::app_icons::notify_when_loaded(hwnd, WM_APP_ICON_READY);
     let notif_watcher = NotificationWatcher::start(hwnd, WM_APP_NOTIF, initial_cfg.notify_enabled);
 
     APP_CTX.with(|cell| {

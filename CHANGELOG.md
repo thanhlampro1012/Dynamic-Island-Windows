@@ -2,6 +2,13 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.9.1 (2026-12-28)
+
+- Mọi app hiện icon gốc do Windows cung cấp, gồm app Microsoft Store, app web đã cài và thông báo hệ thống. Chữ viết tắt chỉ còn dùng khi app không có icon.
+- Icon nạp ở luồng nền để popup không khựng. Icon dạng ô phủ kín đĩa tròn, icon tối màu có đĩa sáng.
+- Nội dung tin không còn làm nhận nhầm app: tin Telegram nhắc tới "Zalo" vẫn là Telegram.
+- Vẽ lại logo GitHub và YouTube cho đúng bản gốc.
+
 ## v1.9.0 (2026-12-28)
 
 ### Mới

@@ -1,6 +1,6 @@
 //! Nhận thông báo WinRT qua sự kiện, định kỳ đối chiếu với Action Center.
 
-use crate::system;
+use crate::{app_icons, system};
 use dynamic_rust::notify_store::NotifyInput;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Sender};
@@ -226,7 +226,7 @@ fn sanitize(raw: &str, max_chars: usize) -> String {
     out.trim().to_string()
 }
 
-fn short_initials(name: &str) -> String {
+pub(crate) fn short_initials(name: &str) -> String {
     let letters: Vec<char> = name
         .split_whitespace()
         .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
@@ -238,6 +238,19 @@ fn short_initials(name: &str) -> String {
     } else {
         letters.into_iter().collect()
     }
+}
+
+/// App web đã cài (PWA) có mã riêng dạng `Chrome._crx_…`.
+fn is_web_app(aumid: &str) -> bool {
+    aumid.contains("_crx_")
+}
+
+fn is_browser(app: &str) -> bool {
+    [
+        "chrome", "edge", "firefox", "brave", "coccoc", "opera", "vivaldi",
+    ]
+    .iter()
+    .any(|b| app.contains(b))
 }
 
 fn browser_target(hay: &str) -> &'static str {
@@ -262,8 +275,19 @@ fn classify_win_app(
     title: &str,
     body: &str,
 ) -> (String, String, String, String, String) {
-    let hay = format!("{aumid} {raw_app} {title} {body}").to_ascii_lowercase();
-    let app_hay = format!("{aumid} {raw_app}").to_ascii_lowercase();
+    let source = format!("{aumid} {raw_app}").to_ascii_lowercase();
+    // App web cài từ trình duyệt có tên riêng, nên không tính là trình duyệt.
+    let app_hay = if is_web_app(aumid) {
+        raw_app.to_ascii_lowercase()
+    } else {
+        source.clone()
+    };
+    // Chỉ xem nội dung khi tin đến từ trình duyệt. App khác nhắc tới "Zalo" vẫn là app đó.
+    let hay = if is_browser(&app_hay) || app_hay.trim().is_empty() {
+        format!("{source} {title} {body}").to_ascii_lowercase()
+    } else {
+        app_hay.clone()
+    };
 
     // 1. Nhắn tin & Mạng xã hội
     if hay.contains("zalo") {
@@ -281,7 +305,7 @@ fn classify_win_app(
             "Messenger".into(),
             "M".into(),
             "#8B5CF6".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
     if hay.contains("facebook") {
@@ -290,7 +314,7 @@ fn classify_win_app(
             "Facebook".into(),
             "f".into(),
             "#1877F2".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
     if hay.contains("whatsapp") {
@@ -355,7 +379,7 @@ fn classify_win_app(
             "Gmail".into(),
             "GM".into(),
             "#EA4335".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
     if hay.contains("outlook") || app_hay.contains("windowscommunicationsapps") {
@@ -373,7 +397,7 @@ fn classify_win_app(
             "YouTube".into(),
             "YT".into(),
             "#FF0000".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
     if hay.contains("github") {
@@ -382,7 +406,7 @@ fn classify_win_app(
             "GitHub".into(),
             "GH".into(),
             "#6E7681".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
     if hay.contains("gemini") {
@@ -391,7 +415,7 @@ fn classify_win_app(
             "Gemini".into(),
             "GM".into(),
             "#4285F4".into(),
-            browser_target(&hay).into(),
+            browser_target(&source).into(),
         );
     }
 
@@ -544,6 +568,16 @@ fn classify_win_app(
         .filter(|c| c.is_ascii_alphanumeric())
         .collect::<String>()
         .to_ascii_lowercase();
+    // Tên không có chữ Latin (Nhật, Hàn…) thì dùng mã app, để các app không dùng chung icon.
+    let id = if id.is_empty() {
+        aumid
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    } else {
+        id
+    };
     let app_id = if id.is_empty() { "win".into() } else { id };
     let badge = short_initials(&display);
     // App chưa có màu thương hiệu vẫn giữ cùng một sắc kính qua các lần mở.
@@ -664,6 +698,13 @@ fn collect_new_toasts(
 
         let (app_id, app_name, badge, accent_hex, target_hint) =
             classify_win_app(&aumid, &raw_app, &title, &body);
+        // Gmail mở trong Chrome mang mã của Chrome, nên không dùng mã đó để lấy icon.
+        let source = format!("{aumid} {raw_app}").to_ascii_lowercase();
+        let in_browser = !is_web_app(&aumid) && is_browser(&source) && !is_browser(&app_id);
+        let icon_source = if in_browser { "" } else { &aumid };
+        app_icons::remember_source(&app_id, icon_source, &app_name);
+        // Nạp trước ở luồng này để popup không khựng khi vẽ lần đầu.
+        let _ = app_icons::app_icon(&app_id, &target_hint);
 
         out.push(WinToastEvent {
             aumid,
@@ -738,5 +779,24 @@ mod tests {
             classify_win_app("Slack", "Slack", "#dev", "PR ready").0,
             "slack"
         );
+    }
+
+    #[test]
+    fn message_text_never_changes_the_sending_app() {
+        // Chỉ tin từ trình duyệt mới cần xem nội dung để đoán dịch vụ.
+        let id =
+            |aumid, app| classify_win_app(aumid, app, "Lan", "gửi qua Zalo hoặc Messenger nhé").0;
+        assert_eq!(
+            id("38833FF26BA1D.UnigramPreview_x!App", "Unigram"),
+            "telegram"
+        );
+        assert_eq!(
+            id("com.jlcodes.cockpit-tools", "Cockpit Tools"),
+            "cockpittools"
+        );
+        assert_eq!(id("Chrome", "Google Chrome"), "zalo");
+        // App web đã cài giữ tên và icon riêng.
+        assert_eq!(id("Chrome._crx_abc", "Gmail"), "gmail");
+        assert_eq!(id("Chrome._crx_abc", "Lịch của tôi"), "lchcati");
     }
 }

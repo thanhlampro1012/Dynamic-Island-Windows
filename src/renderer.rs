@@ -4,25 +4,28 @@ use crate::theme::{self, Theme};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::Arc;
 use windows::core::{Interface, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory, ID2D1Factory1,
     ID2D1GradientStopCollection, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush,
     ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_BRUSH_PROPERTIES,
     D2D1_CAP_STYLE_ROUND, D2D1_CREATION_PROPERTIES, D2D1_DEBUG_LEVEL_NONE,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1_THREADING_MODE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_THREADING_MODE_SINGLE_THREADED,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
@@ -55,6 +58,35 @@ pub struct Rgba {
     pub b: f32,
     pub a: f32,
 }
+
+/// Logo GitHub: điểm đầu ở đỉnh, mỗi dòng là một đoạn Bézier, bán kính bằng 1.
+const GITHUB_MARK: [[f32; 6]; 25] = [
+    [-0.552, -1.000, -1.000, -0.552, -1.000, 0.000],
+    [-1.000, 0.442, -0.714, 0.816, -0.316, 0.949],
+    [-0.266, 0.958, -0.248, 0.927, -0.248, 0.901],
+    [-0.248, 0.877, -0.249, 0.799, -0.249, 0.715],
+    [-0.500, 0.761, -0.565, 0.654, -0.585, 0.597],
+    [-0.596, 0.569, -0.645, 0.480, -0.688, 0.456],
+    [-0.723, 0.437, -0.772, 0.391, -0.689, 0.390],
+    [-0.610, 0.389, -0.554, 0.462, -0.535, 0.492],
+    [-0.445, 0.644, -0.301, 0.601, -0.244, 0.575],
+    [-0.235, 0.510, -0.209, 0.466, -0.180, 0.441],
+    [-0.402, 0.416, -0.635, 0.330, -0.635, -0.053],
+    [-0.635, -0.161, -0.596, -0.251, -0.532, -0.321],
+    [-0.542, -0.346, -0.577, -0.449, -0.522, -0.586],
+    [-0.522, -0.586, -0.439, -0.613, -0.247, -0.484],
+    [-0.167, -0.506, -0.082, -0.518, 0.002, -0.518],
+    [0.087, -0.518, 0.172, -0.506, 0.252, -0.484],
+    [0.444, -0.614, 0.527, -0.586, 0.527, -0.586],
+    [0.582, -0.449, 0.547, -0.346, 0.537, -0.321],
+    [0.601, -0.251, 0.640, -0.163, 0.640, -0.052],
+    [0.640, 0.331, 0.406, 0.416, 0.184, 0.441],
+    [0.220, 0.473, 0.251, 0.533, 0.251, 0.626],
+    [0.251, 0.760, 0.250, 0.868, 0.250, 0.901],
+    [0.250, 0.928, 0.269, 0.959, 0.319, 0.949],
+    [0.726, 0.812, 1.000, 0.430, 1.000, 0.000],
+    [1.000, -0.552, 0.552, -1.000, 0.000, -1.000],
+];
 
 impl Rgba {
     pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
@@ -140,7 +172,7 @@ pub struct NativeRenderer {
     messenger_grad: Option<ID2D1LinearGradientBrush>,
     gemini_grad: Option<ID2D1LinearGradientBrush>,
     capsule_alpha_q: u8,
-    icon_bitmaps: HashMap<String, Option<ID2D1Bitmap1>>,
+    icon_bitmaps: HashMap<String, (ID2D1Bitmap1, Arc<app_icons::AppIcon>)>,
     format_cache: HashMap<TextFormatKey, IDWriteTextFormat>,
     width_cache: HashMap<u64, f32>,
     pub theme: Theme,
@@ -952,45 +984,124 @@ impl NativeRenderer {
         }
     }
 
-    fn get_or_load_app_bitmap(&mut self, app_id: &str, target_hint: &str) -> Option<ID2D1Bitmap1> {
-        if let Some(entry) = self.icon_bitmaps.get(app_id) {
-            return entry.clone();
+    /// Tô hình khép kín gồm các đoạn Bézier, tọa độ tính theo tâm và `scale`.
+    fn fill_path(
+        &self,
+        cx: f32,
+        cy: f32,
+        scale: f32,
+        start: (f32, f32),
+        curves: &[[f32; 6]],
+        color: Rgba,
+    ) {
+        let at = |x: f32, y: f32| D2D_POINT_2F {
+            x: cx + x * scale,
+            y: cy + y * scale,
+        };
+        unsafe {
+            let Ok(path) = self._d2d_factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(at(start.0, start.1), D2D1_FIGURE_BEGIN_FILLED);
+            for c in curves {
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: at(c[0], c[1]),
+                    point2: at(c[2], c[3]),
+                    point3: at(c[4], c[5]),
+                });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_ok() {
+                self.brush.SetColor(&color.to_d2d());
+                self.dc.FillGeometry(&path, &self.brush, None);
+            }
         }
+    }
+
+    /// Tô đĩa tròn bằng vùng `[x, y, w, h]` của ảnh, phủ vừa khít đường kính.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_circle_with_bitmap(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        bmp: &ID2D1Bitmap1,
+        [x, y, w, h]: [f32; 4],
+        a: f32,
+    ) {
+        let (sx, sy) = (radius * 2.0 / w, radius * 2.0 / h);
+        unsafe {
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
+            let place = D2D1_BRUSH_PROPERTIES {
+                opacity: a,
+                transform: Matrix3x2 {
+                    M11: sx,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: sy,
+                    M31: cx - radius - x * sx,
+                    M32: cy - radius - y * sy,
+                },
+            };
+            if let Ok(brush) = self.dc.CreateBitmapBrush(bmp, Some(&props), Some(&place)) {
+                let disk = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                self.dc.FillEllipse(&disk, &brush);
+            }
+        }
+    }
+
+    fn get_or_load_app_bitmap(
+        &mut self,
+        app_id: &str,
+        target_hint: &str,
+    ) -> Option<(ID2D1Bitmap1, Arc<app_icons::AppIcon>)> {
+        if let Some(entry) = self.icon_bitmaps.get(app_id) {
+            return Some(entry.clone());
+        }
+        let icon = app_icons::ready_icon(app_id, target_hint)?;
         if self.icon_bitmaps.len() >= 16 {
             self.icon_bitmaps.clear();
         }
-        let loaded =
-            app_icons::extract_app_icon_bgra(app_id, target_hint, 64).and_then(|(w, h, pixels)| {
-                let props = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                    ..Default::default()
-                };
-                unsafe {
-                    self.dc
-                        .CreateBitmap(
-                            D2D_SIZE_U {
-                                width: w,
-                                height: h,
-                            },
-                            Some(pixels.as_ptr() as *const _),
-                            w * 4,
-                            &props,
-                        )
-                        .ok()
-                }
-            });
-        self.icon_bitmaps.insert(app_id.to_string(), loaded.clone());
-        loaded
+        let bmp = {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            unsafe {
+                self.dc
+                    .CreateBitmap(
+                        D2D_SIZE_U {
+                            width: icon.width,
+                            height: icon.height,
+                        },
+                        Some(icon.pixels.as_ptr() as *const _),
+                        icon.width * 4,
+                        &props,
+                    )
+                    .ok()?
+            }
+        };
+        let entry = (bmp, icon);
+        self.icon_bitmaps.insert(app_id.to_string(), entry.clone());
+        Some(entry)
     }
 
-    /// Vẽ logo tròn chuẩn nhận diện thương hiệu (ưu tiên icon 64×64 thật từ `.exe` Windows
-    /// của 20+ app + tiến trình đang chạy, hoặc 12 logo vector Direct2D siêu nét cho AI/Web/System).
+    /// Vẽ logo tròn: icon gốc của app, rồi tới logo vector cho dịch vụ web, cuối cùng là chữ viết tắt.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_app_logo(
         &mut self,
@@ -1018,10 +1129,21 @@ impl NativeRenderer {
             Rgba::new(0.0, 0.0, 0.0, 0.28 * a),
         );
 
-        // 1. Icon thật trích trực tiếp từ file .exe (Antigravity, Zalo, Chrome, Edge, VS Code, Cursor, Steam...)
-        if let Some(bmp) = self.get_or_load_app_bitmap(app_id, target_hint) {
-            self.fill_circle(cx, cy, radius, Rgba::u8(22, 26, 35, 0.86 * a));
-            self.draw_circle(cx, cy, radius - 0.5, 1.1, Rgba::u8(255, 255, 255, 0.22 * a));
+        // 1. Icon gốc của app do Windows cung cấp.
+        if let Some((bmp, icon)) = self.get_or_load_app_bitmap(app_id, target_hint) {
+            let rim = Rgba::u8(255, 255, 255, 0.22 * a);
+            if let Some(tile) = icon.tile {
+                self.fill_circle_with_bitmap(cx, cy, radius, &bmp, tile, a);
+                self.draw_circle(cx, cy, radius - 0.5, 1.1, rim);
+                return;
+            }
+            let disk = if icon.dark_glyph {
+                Rgba::u8(238, 242, 248, 0.96 * a)
+            } else {
+                Rgba::u8(22, 26, 35, 0.86 * a)
+            };
+            self.fill_circle(cx, cy, radius, disk);
+            self.draw_circle(cx, cy, radius - 0.5, 1.1, rim);
             let inner = radius * icon_fill;
             let dest = D2D_RECT_F {
                 left: cx - inner,
@@ -1030,12 +1152,13 @@ impl NativeRenderer {
                 bottom: cy + inner,
             };
             unsafe {
-                ID2D1RenderTarget::DrawBitmap(
-                    &self.dc,
+                // Thu nhỏ từ 64 px nên dùng bộ lọc chất lượng cao để cạnh icon không bị răng cưa.
+                self.dc.DrawBitmap(
                     &bmp,
                     Some(&dest),
                     a,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    None,
                     None,
                 );
             }
@@ -1320,40 +1443,18 @@ impl NativeRenderer {
             }
             // 12. YouTube: Nền đỏ #FF0000 + nút Play trắng
             "youtube" => {
-                self.fill_circle(cx, cy, disk_r, Rgba::u8(239, 35, 35, 0.98 * a));
-                self.draw_circle(cx, cy, disk_r - 0.5, 1.0, Rgba::u8(255, 255, 255, 0.26 * a));
-                let sw = (radius * 0.17).clamp(1.4, 2.8);
-                let lx = cx - radius * 0.20;
-                let rx = cx + radius * 0.36;
-                let dy = radius * 0.30;
-                self.draw_line(lx, cy - dy, rx, cy, sw, white);
-                self.draw_line(rx, cy, lx, cy + dy, sw, white);
-                self.draw_line(lx, cy - dy, lx, cy + dy, sw, white);
+                self.fill_circle(cx, cy, disk_r, Rgba::u8(250, 250, 250, 0.98 * a));
+                let (w, h) = (radius * 1.30, radius * 0.92);
+                let red = Rgba::u8(255, 0, 0, a);
+                self.fill_rounded_rect(cx - w * 0.5, cy - h * 0.5, w, h, radius * 0.24, red);
+                let corner = |x: f32, y: f32| [x, y, x, y, x, y];
+                let play = [corner(0.28, 0.0), corner(-0.18, 0.26)];
+                self.fill_path(cx, cy, radius, (-0.18, -0.26), &play, white);
             }
-            // 13. GitHub: Đĩa đen carbon + biểu tượng git branch trắng
+            // 13. GitHub: Octocat trên đĩa đen
             "github" => {
                 self.fill_circle(cx, cy, disk_r, Rgba::u8(24, 29, 38, 0.98 * a));
-                self.draw_circle(cx, cy, disk_r - 0.5, 1.1, Rgba::u8(255, 255, 255, 0.32 * a));
-                let sw = (radius * 0.13).clamp(1.2, 2.2);
-                self.draw_line(
-                    cx - radius * 0.22,
-                    cy - radius * 0.32,
-                    cx - radius * 0.22,
-                    cy + radius * 0.32,
-                    sw,
-                    white,
-                );
-                self.draw_line(
-                    cx - radius * 0.22,
-                    cy + radius * 0.08,
-                    cx + radius * 0.22,
-                    cy - radius * 0.18,
-                    sw,
-                    white,
-                );
-                self.fill_circle(cx - radius * 0.22, cy - radius * 0.34, radius * 0.13, white);
-                self.fill_circle(cx - radius * 0.22, cy + radius * 0.34, radius * 0.13, white);
-                self.fill_circle(cx + radius * 0.22, cy - radius * 0.20, radius * 0.13, white);
+                self.fill_path(cx, cy, disk_r * 0.94, (0.0, -1.0), &GITHUB_MARK, white);
             }
             // 14. Security / Windows Defender: Khiên xanh + dấu tick trắng
             "security" => {
@@ -1377,7 +1478,7 @@ impl NativeRenderer {
                     white,
                 );
             }
-            // Fallback: Đĩa tròn màu thương hiệu + chữ viết tắt trắng tinh đậm
+            // Fallback: Đĩa tròn màu thương hiệu + chữ viết tắt
             _ => {
                 let col = Rgba::from_hex(hex, 0.98 * a);
                 self.fill_circle(cx, cy, disk_r, col);
@@ -1391,7 +1492,7 @@ impl NativeRenderer {
                     family,
                     (radius * 0.78).max(8.5),
                     700,
-                    white,
+                    theme::on_color(col.with_alpha(1.0)).fade(0.98 * a),
                     TextAlign::Center,
                     false,
                 );
