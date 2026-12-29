@@ -605,7 +605,9 @@ pub fn open_notification_target(app_id: &str, target_hint: &str, title_hint: &st
     struct Search {
         exe_needle: String,
         ctx_needle: String,
+        alt_needle: &'static str,
         best_exact: HWND,
+        best_alt: HWND,
         best_vis_exe: HWND,
         best_vis_title: HWND,
         best_hidden_exe: HWND,
@@ -649,6 +651,13 @@ pub fn open_notification_target(app_id: &str, target_hint: &str, title_hint: &st
                 st.best_exact = hwnd;
                 return BOOL(0);
             }
+            if exe_matches
+                && st.best_alt.0.is_null()
+                && !st.alt_needle.is_empty()
+                && title_low.contains(st.alt_needle)
+            {
+                st.best_alt = hwnd;
+            }
             if exe_matches && st.best_vis_exe.0.is_null() {
                 st.best_vis_exe = hwnd;
             }
@@ -667,7 +676,14 @@ pub fn open_notification_target(app_id: &str, target_hint: &str, title_hint: &st
     let mut search = Search {
         exe_needle: exe_needle.clone(),
         ctx_needle,
+        // Khung chat Messenger nằm ngay trong tab Facebook, tab đó chỉ ghi tên "Facebook".
+        alt_needle: if app_id == "messenger" {
+            "facebook"
+        } else {
+            ""
+        },
         best_exact: HWND::default(),
+        best_alt: HWND::default(),
         best_vis_exe: HWND::default(),
         best_vis_title: HWND::default(),
         best_hidden_exe: HWND::default(),
@@ -678,6 +694,8 @@ pub fn open_notification_target(app_id: &str, target_hint: &str, title_hint: &st
 
     let visible_target = if !search.best_exact.0.is_null() {
         search.best_exact
+    } else if !search.best_alt.0.is_null() {
+        search.best_alt
     } else if !search.best_vis_exe.0.is_null() {
         search.best_vis_exe
     } else {

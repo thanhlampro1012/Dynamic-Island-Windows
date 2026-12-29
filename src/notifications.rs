@@ -327,6 +327,63 @@ fn browser_target(hay: &str) -> &'static str {
     }
 }
 
+/// Tin chat và thông báo khác của Facebook cùng đến từ facebook.com. Tin chat có tiêu đề là tên
+/// người gửi, còn thông báo khác tự nói rõ hoạt động (thích, bình luận, lời mời kết bạn…).
+fn is_facebook_activity(title: &str, body: &str) -> bool {
+    let title = title.trim().to_lowercase();
+    // So cả tiêu đề, để nhóm chat tên "Thông báo lớp" vẫn là tin chat.
+    if [
+        "facebook",
+        "thông báo",
+        "thông báo mới",
+        "notification",
+        "new notification",
+    ]
+    .contains(&title.as_str())
+    {
+        return true;
+    }
+    let text = format!("{title} {}", body.to_lowercase());
+    [
+        "đã bình luận về",
+        "đã bình luận trong",
+        "đã thích bài",
+        "đã thích ảnh",
+        "đã thích video",
+        "đã thích bình luận",
+        "đã bày tỏ cảm xúc",
+        "đã nhắc đến bạn",
+        "đã nhắc tới bạn",
+        "đã gắn thẻ bạn",
+        "đã chia sẻ bài viết",
+        "đã đăng bài trong",
+        "đã đăng trong",
+        "đã trả lời bình luận",
+        "đã thêm vào tin của",
+        "lời mời kết bạn",
+        "gợi ý kết bạn",
+        "đang phát trực tiếp",
+        "sinh nhật của",
+        "commented on",
+        "replied to your comment",
+        "reacted to your",
+        "likes your",
+        "liked your",
+        "mentioned you",
+        "tagged you",
+        "shared a post",
+        "shared your",
+        "posted in",
+        "added to their story",
+        "friend request",
+        "friend suggestion",
+        "is live now",
+        "'s birthday",
+    ]
+    .iter()
+    .any(|p| text.contains(p))
+}
+
 /// Phân loại thông minh 25+ ứng dụng phổ biến (chat, email, AI, IDE, trình duyệt, năng suất, hệ thống)
 /// trả về `(app_id, app_name, badge, accent_hex, target_hint)`.
 fn classify_win_app(
@@ -359,7 +416,9 @@ fn classify_win_app(
             "zalo".into(),
         );
     }
-    if hay.contains("messenger") {
+    if hay.contains("messenger")
+        || (hay.contains("facebook.com") && !is_facebook_activity(title, body))
+    {
         return (
             "messenger".into(),
             "Messenger".into(),
@@ -859,6 +918,38 @@ mod tests {
         assert_eq!(
             classify_win_app("Slack", "Slack", "#dev", "PR ready").0,
             "slack"
+        );
+    }
+
+    #[test]
+    fn facebook_chat_shows_as_messenger() {
+        let id = |title, body| classify_win_app("Chrome", "Google Chrome", title, body).0;
+        assert_eq!(
+            id("Minh Anh", "tối nay đi ăn không · www.facebook.com"),
+            "messenger"
+        );
+        assert_eq!(
+            id("Thông báo lớp", "Lan: mình đã đăng rồi · www.facebook.com"),
+            "messenger"
+        );
+        assert_eq!(id("Huy", "happy birthday! · www.facebook.com"), "messenger");
+        for (title, body) in [
+            ("Facebook", "Bạn có 3 thông báo mới · www.facebook.com"),
+            (
+                "Minh Anh",
+                "Minh Anh đã bình luận về ảnh của bạn · www.facebook.com",
+            ),
+            (
+                "Minh Anh",
+                "Minh Anh sent you a friend request · www.facebook.com",
+            ),
+        ] {
+            assert_eq!(id(title, body), "facebook", "{title}: {body}");
+        }
+        // Trang khác chỉ nhắc tới Facebook thì giữ như cũ.
+        assert_eq!(
+            id("Tin công nghệ", "Facebook đổi giao diện · tin.example"),
+            "facebook"
         );
     }
 

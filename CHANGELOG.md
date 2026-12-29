@@ -2,6 +2,11 @@
 
 All notable changes to **Rustamic (Dynamic Rust)** are documented in this file.
 
+## v1.11.1 (2026-12-29)
+
+- Tin chat từ facebook.com hiện tên và icon Messenger. Thông báo khác của Facebook như bình luận, lượt thích, lời mời kết bạn vẫn ghi Facebook.
+- Bấm vào tin đó sẽ mở đúng cửa sổ đang có tab Facebook.
+
 ## v1.11.0 (2026-12-28)
 
 - Bản phát hành đầu tiên của Trung tâm Thông báo, thay cho v1.10.0. App bỏ viên thuốc cạnh trên, điều khiển nhạc, lời bài hát và Live Activity để tập trung vào thông báo, tìm tài liệu và ghi chú nhanh.
